@@ -22,6 +22,7 @@ final class UsbStreamClient: ObservableObject {
     private let listenPort: NWEndpoint.Port = 8766
     private let queue = DispatchQueue(label: "com.ipaddisplay.usb", qos: .userInteractive)
     private var listener: NWListener?
+    private var listenerState: NWListener.State = .cancelled
     private var activeConn: NWConnection?
     private var frameCounter: Int = 0
     private var statsTimer: Timer?
@@ -58,8 +59,20 @@ final class UsbStreamClient: ObservableObject {
             guard let self = self else { return }
             if let conn = self.activeConn, conn.state == .ready {
                 self.sendJSON(["type": "request_keyframe"])
-            } else {
-                // iPadOS killed the socket/listener while backgrounded -> restart listener cleanly!
+                return
+            }
+
+            // Only restart NWListener if it actually failed or was cancelled by iOS;
+            // never cancel an already-ready listener (avoids EADDRINUSE race on launch!).
+            let needsRestart: Bool
+            switch self.listenerState {
+            case .ready, .setup, .waiting:
+                needsRestart = (self.listener == nil)
+            default:
+                needsRestart = true
+            }
+
+            if needsRestart {
                 self.activeConn?.cancel()
                 self.activeConn = nil
                 self.listener?.cancel()
@@ -68,26 +81,45 @@ final class UsbStreamClient: ObservableObject {
                     self.isConnected = false
                     self.statusText = "กำลังเชื่อมต่อสาย USB-C ใหม่..."
                 }
-                self.startListener()
+                self.queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    self?.startListener()
+                }
             }
         }
     }
 
     private func startListener() {
+        if listener != nil {
+            switch listenerState {
+            case .ready, .setup, .waiting:
+                return
+            default:
+                break
+            }
+        }
         do {
             let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
             if let tcpOpts = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
                 tcpOpts.noDelay = true
                 tcpOpts.enableKeepalive = true
             }
             let listener = try NWListener(using: params, on: listenPort)
+            self.listenerState = .setup
             listener.stateUpdateHandler = { [weak self] state in
+                guard let self = self else { return }
+                self.listenerState = state
                 DispatchQueue.main.async {
                     switch state {
                     case .ready:
-                        self?.statusText = "พร้อมรับสาย USB-C (เปิดโปรแกรมบนคอมแล้วเสียบสายได้เลย)"
+                        self.statusText = "พร้อมรับสาย USB-C (เปิดโปรแกรมบนคอมแล้วเสียบสายได้เลย)"
                     case .failed(let err):
-                        self?.statusText = "Listener error: \(err.localizedDescription)"
+                        self.statusText = "กำลังรีสตาร์ทพอร์ต USB... (\(err.localizedDescription))"
+                        self.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                            self?.listener?.cancel()
+                            self?.listener = nil
+                            self?.startListener()
+                        }
                     default:
                         break
                     }
