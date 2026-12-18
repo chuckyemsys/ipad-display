@@ -515,7 +515,7 @@ fn build_ffmpeg_args(
     args
 }
 
-/// Find ffmpeg executable (checks PATH and common WinGet install locations on Windows).
+/// Find ffmpeg executable (checks PATH, exe dir, and WinGet package folders on Windows).
 pub fn find_ffmpeg_binary() -> String {
     if std::process::Command::new("ffmpeg")
         .arg("-version")
@@ -529,10 +529,42 @@ pub fn find_ffmpeg_binary() -> String {
 
     #[cfg(target_os = "windows")]
     {
+        // 1. Check alongside ipad-display.exe
+        if let Ok(exe_path) = std::env::current_exe() {
+            if let Some(dir) = exe_path.parent() {
+                let beside = dir.join("ffmpeg.exe");
+                if beside.exists() {
+                    return beside.to_string_lossy().to_string();
+                }
+            }
+        }
+
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            // 2. Check WinGet Links
             let winget_links = format!(r"{}\Microsoft\WinGet\Links\ffmpeg.exe", local_app_data);
             if std::path::Path::new(&winget_links).exists() {
                 return winget_links;
+            }
+
+            // 3. Scan WinGet Packages for Gyan.FFmpeg*\*\bin\ffmpeg.exe
+            let pkgs_dir = std::path::PathBuf::from(&local_app_data)
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Packages");
+            if let Ok(entries) = std::fs::read_dir(pkgs_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    if name.contains("ffmpeg") {
+                        if let Ok(sub_entries) = std::fs::read_dir(entry.path()) {
+                            for sub in sub_entries.flatten() {
+                                let candidate = sub.path().join("bin").join("ffmpeg.exe");
+                                if candidate.exists() {
+                                    return candidate.to_string_lossy().to_string();
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

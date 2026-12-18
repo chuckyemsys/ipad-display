@@ -149,9 +149,17 @@ async fn main() {
     }
     println!("========================================================\n");
 
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .expect("Failed to bind TCP port (is another instance already running?)");
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(_) => {
+            println!("iPad Display is already running on port {}. Opening Host Dashboard...", cli.port);
+            if !cli.no_open {
+                let url = format!("http://localhost:{}/host", cli.port);
+                open_browser(&url);
+            }
+            return;
+        }
+    };
 
     info!("Server listening on http://0.0.0.0:{}", cli.port);
 
