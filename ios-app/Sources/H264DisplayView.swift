@@ -248,12 +248,8 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
             view.enqueueAnnexB(isKeyframe: isKey, timestampUs: tsUs, data: annexB)
         }
 
-        // 1-finger Tap -> Left Click
+        // 1-finger Tap -> Instant Left Click (Windows handles rapid 2nd click as double-click natively — zero 300ms delay!)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        // 1-finger Double Tap -> Double Click
-        let dblTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
-        dblTap.numberOfTapsRequired = 2
-        tap.require(toFail: dblTap)
 
         // 2-finger Tap -> Right Click
         let twoTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTwoFingerTap(_:)))
@@ -265,9 +261,10 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
 
         // 1-finger Long Press -> Right Click
         let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.42
+        longPress.minimumPressDuration = 0.45
+        longPress.allowableMovement = 14
 
-        // 1-finger Pan -> Drag (or Trackpad relative move)
+        // 1-finger Pan -> Deliberate Drag (only starts after 16pt deadzone so normal taps never drag-select!)
         let pan1 = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleOneFingerPan(_:)))
         pan1.minimumNumberOfTouches = 1
         pan1.maximumNumberOfTouches = 1
@@ -278,7 +275,6 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
         pan2.maximumNumberOfTouches = 2
 
         view.addGestureRecognizer(tap)
-        view.addGestureRecognizer(dblTap)
         view.addGestureRecognizer(twoTap)
         view.addGestureRecognizer(threeTap)
         view.addGestureRecognizer(longPress)
@@ -301,6 +297,9 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
         var trackpadMode: Bool
         var onToggleHud: () -> Void
         weak var layerView: H264LayerView?
+        private var panStartPoint: CGPoint = .zero
+        private var panDragStarted: Bool = false
+        private let dragDeadzonePt: CGFloat = 16.0
 
         init(client: UsbStreamClient, scaleMode: DisplayScaleMode, trackpadMode: Bool, onToggleHud: @escaping () -> Void) {
             self.client = client
@@ -365,11 +364,6 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
             client.sendJSON(["type": "mouse", "action": "click", "x": nx, "y": ny, "button": "left"])
         }
 
-        @objc func handleDoubleTap(_ g: UITapGestureRecognizer) {
-            let (nx, ny) = normalizedPoint(g.location(in: layerView))
-            client.sendJSON(["type": "mouse", "action": "dblclick", "x": nx, "y": ny, "button": "left"])
-        }
-
         @objc func handleTwoFingerTap(_ g: UITapGestureRecognizer) {
             let (nx, ny) = normalizedPoint(g.location(in: layerView))
             client.sendJSON(["type": "mouse", "action": "click", "x": nx, "y": ny, "button": "right"])
@@ -388,14 +382,37 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
                 g.setTranslation(.zero, in: layerView)
                 client.sendJSON(["type": "mouse_rel", "dx": Double(delta.x * 1.8), "dy": Double(delta.y * 1.8)])
             } else {
-                let (nx, ny) = normalizedPoint(pt)
                 switch g.state {
                 case .began:
-                    client.sendJSON(["type": "mouse", "action": "down", "x": nx, "y": ny, "button": "left"])
+                    panStartPoint = pt
+                    panDragStarted = false
                 case .changed:
-                    client.sendJSON(["type": "mouse", "action": "move", "x": nx, "y": ny, "button": "left"])
-                case .ended, .cancelled:
-                    client.sendJSON(["type": "mouse", "action": "up", "x": nx, "y": ny, "button": "left"])
+                    let dist = hypot(pt.x - panStartPoint.x, pt.y - panStartPoint.y)
+                    if !panDragStarted && dist >= dragDeadzonePt {
+                        panDragStarted = true
+                        let (sx, sy) = normalizedPoint(panStartPoint)
+                        client.sendJSON(["type": "mouse", "action": "down", "x": sx, "y": sy, "button": "left"])
+                    }
+                    if panDragStarted {
+                        let (nx, ny) = normalizedPoint(pt)
+                        client.sendJSON(["type": "mouse", "action": "move", "x": nx, "y": ny, "button": "left"])
+                    }
+                case .ended:
+                    if panDragStarted {
+                        let (nx, ny) = normalizedPoint(pt)
+                        client.sendJSON(["type": "mouse", "action": "up", "x": nx, "y": ny, "button": "left"])
+                    } else {
+                        // Finger moved slightly (<16pt) without intending to drag -> clean single click!
+                        let (sx, sy) = normalizedPoint(panStartPoint)
+                        client.sendJSON(["type": "mouse", "action": "click", "x": sx, "y": sy, "button": "left"])
+                    }
+                    panDragStarted = false
+                case .cancelled:
+                    if panDragStarted {
+                        let (nx, ny) = normalizedPoint(pt)
+                        client.sendJSON(["type": "mouse", "action": "up", "x": nx, "y": ny, "button": "left"])
+                    }
+                    panDragStarted = false
                 default:
                     break
                 }
