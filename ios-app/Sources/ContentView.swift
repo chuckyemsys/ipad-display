@@ -4,7 +4,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var client = UsbStreamClient()
     @State private var scaleMode: DisplayScaleMode = .fill
-    @State private var touchMode: TouchControlMode = .touch
+    @State private var touchMode: TouchControlMode = .nativeTouch
     @State private var showHud: Bool = false
     @State private var showKeyboardSheet: Bool = false
     @State private var keyboardText: String = ""
@@ -85,7 +85,7 @@ struct ContentView: View {
                                 .font(.caption.bold())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(touchMode == .drag ? Color.orange.opacity(0.75) : Color.blue.opacity(0.7), in: Capsule())
+                                .background(Color.blue.opacity(0.75), in: Capsule())
                         }
 
                         Button(action: { scaleMode = scaleMode.next() }) {
@@ -119,23 +119,29 @@ struct ContentView: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .padding(.top, 12)
                 } else if client.isConnected {
-                    // Ultra-subtle corner handle (3-finger tap anywhere also toggles HUD)
+                    // Generous 48x48pt tap area placed cleanly inside safe visual corner (3-finger tap also toggles HUD!)
                     HStack {
                         Spacer()
                         Button(action: {
                             withAnimation(.easeInOut(duration: 0.2)) { showHud = true }
                         }) {
-                            Circle()
-                                .fill(Color.white.opacity(0.18))
-                                .frame(width: 24, height: 24)
-                                .overlay(
-                                    Image(systemName: "ellipsis")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.white.opacity(0.45))
-                                )
+                            ZStack {
+                                Color.clear
+                                    .frame(width: 48, height: 48)
+                                Circle()
+                                    .fill(Color.black.opacity(0.35))
+                                    .frame(width: 32, height: 32)
+                                    .overlay(
+                                        Image(systemName: "ellipsis")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(.white.opacity(0.85))
+                                    )
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .padding(.top, 8)
-                        .padding(.trailing, 10)
+                        .buttonStyle(.plain)
+                        .padding(.top, 16)
+                        .padding(.trailing, 16)
                     }
                 }
                 Spacer()

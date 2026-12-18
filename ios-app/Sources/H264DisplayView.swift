@@ -30,25 +30,22 @@ enum DisplayScaleMode: Int, CaseIterable {
 }
 
 enum TouchControlMode: Int, CaseIterable {
-    case touch = 0    // 1-finger tap = click, 1-finger swipe = scroll (ZERO accidental drag-select!)
-    case drag = 1     // 1-finger drag = click-and-drag (move windows / select text)
-    case trackpad = 2 // 1-finger move = relative cursor, tap = click, 2-finger = scroll
+    case nativeTouch = 0 // True Windows Multi-Touch (InjectTouchInput: tap, scroll, window drag, pinch-zoom!)
+    case trackpad = 1    // Relative mouse trackpad mode
 
     var label: String {
         switch self {
-        case .touch: return "👆 ทัช/เลื่อน"
-        case .drag: return "✋ ลากหน้าต่าง"
+        case .nativeTouch: return "👆 ทัชจริง (Multi-Touch)"
         case .trackpad: return "🖱️ แทร็กแพด"
         }
     }
 
     func next() -> TouchControlMode {
-        TouchControlMode(rawValue: (rawValue + 1) % TouchControlMode.allCases.count) ?? .touch
+        TouchControlMode(rawValue: (rawValue + 1) % TouchControlMode.allCases.count) ?? .nativeTouch
     }
 }
 
-/// Hardware-accelerated H.264 Annex-B renderer using Apple's `AVSampleBufferDisplayLayer` (VideoToolbox).
-/// Achieves zero-copy Metal compositing at 60/120Hz with ultra-low latency.
+/// Hardware-accelerated H.264 Annex-B renderer + zero-delay raw Multi-Touch engine.
 final class H264LayerView: UIView {
     override class var layerClass: AnyClass {
         AVSampleBufferDisplayLayer.self
@@ -65,6 +62,16 @@ final class H264LayerView: UIView {
     private var needsKeyframe: Bool = true
     var videoAspect: CGFloat = 16.0 / 10.0
 
+    weak var client: UsbStreamClient?
+    var touchMode: TouchControlMode = .nativeTouch
+    var onToggleHud: (() -> Void)?
+
+    // Stable pointer ID table (0..9) for true Windows Multi-Touch injection
+    private var activeTouches: [ObjectIdentifier: UInt32] = [:]
+    private var threeFingerTriggered: Bool = false
+    private var trackpadLastPt: CGPoint?
+    private var trackpadMoved: Bool = false
+
     var scaleMode: DisplayScaleMode = .fill {
         didSet {
             displayLayer.videoGravity = scaleMode.gravity
@@ -74,6 +81,7 @@ final class H264LayerView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
+        isMultipleTouchEnabled = true
         displayLayer.videoGravity = DisplayScaleMode.fill.gravity
         displayLayer.backgroundColor = UIColor.black.cgColor
     }
@@ -82,8 +90,227 @@ final class H264LayerView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    // MARK: - Raw Multi-Touch Handling (Zero UIGestureRecognizer lag or conflicts!)
+
+    private func normalizedPoint(_ pt: CGPoint) -> (Double, Double) {
+        guard bounds.width > 0 && bounds.height > 0 else { return (0.5, 0.5) }
+
+        if scaleMode == .fill {
+            return (
+                min(1, max(0, Double(pt.x / bounds.width))),
+                min(1, max(0, Double(pt.y / bounds.height)))
+            )
+        }
+
+        let boxAspect = bounds.width / bounds.height
+        let renderW, renderH, offsetX, offsetY: CGFloat
+
+        if scaleMode == .aspectFill {
+            if boxAspect > videoAspect {
+                renderW = bounds.width
+                renderH = renderW / videoAspect
+                offsetX = 0
+                offsetY = (bounds.height - renderH) / 2
+            } else {
+                renderH = bounds.height
+                renderW = renderH * videoAspect
+                offsetX = (bounds.width - renderW) / 2
+                offsetY = 0
+            }
+        } else {
+            if boxAspect > videoAspect {
+                renderH = bounds.height
+                renderW = renderH * videoAspect
+                offsetX = (bounds.width - renderW) / 2
+                offsetY = 0
+            } else {
+                renderW = bounds.width
+                renderH = renderW / videoAspect
+                offsetX = 0
+                offsetY = (bounds.height - renderH) / 2
+            }
+        }
+        let nx = min(1, max(0, Double((pt.x - offsetX) / renderW)))
+        let ny = min(1, max(0, Double((pt.y - offsetY) / renderH)))
+        return (nx, ny)
+    }
+
+    private func allocatePointerId() -> UInt32 {
+        let used = Set(activeTouches.values)
+        for id in UInt32(0)..<UInt32(10) {
+            if !used.contains(id) { return id }
+        }
+        return 0
+    }
+
+    private func dispatchNativeTouchFrame(event: UIEvent?, changedPhaseMap: [ObjectIdentifier: String]) {
+        guard let allTouches = event?.allTouches else { return }
+
+        var contacts: [[String: Any]] = []
+        var idsToRemove: [ObjectIdentifier] = []
+
+        for touch in allTouches {
+            let key = ObjectIdentifier(touch)
+            let phase: String
+            if let explicit = changedPhaseMap[key] {
+                phase = explicit
+            } else {
+                switch touch.phase {
+                case .began: phase = "down"
+                case .moved, .stationary: phase = "move"
+                case .ended: phase = "up"
+                default: phase = "cancel"
+                }
+            }
+
+            let ptrId: UInt32
+            if let existing = activeTouches[key] {
+                ptrId = existing
+            } else if phase == "down" {
+                ptrId = allocatePointerId()
+                activeTouches[key] = ptrId
+            } else {
+                continue
+            }
+
+            let (nx, ny) = normalizedPoint(touch.location(in: self))
+            contacts.append([
+                "id": Int(ptrId),
+                "phase": phase,
+                "x": nx,
+                "y": ny
+            ])
+
+            if phase == "up" || phase == "cancel" {
+                idsToRemove.append(key)
+            }
+        }
+
+        for key in idsToRemove {
+            activeTouches.removeValue(forKey: key)
+        }
+
+        if !contacts.isEmpty {
+            client?.sendJSON([
+                "type": "touch",
+                "contacts": contacts
+            ])
+        }
+    }
+
+    private func cancelAllActiveContacts(event: UIEvent?) {
+        guard !activeTouches.isEmpty else { return }
+        var contacts: [[String: Any]] = []
+        if let allTouches = event?.allTouches {
+            for touch in allTouches {
+                let key = ObjectIdentifier(touch)
+                if let ptrId = activeTouches[key] {
+                    let (nx, ny) = normalizedPoint(touch.location(in: self))
+                    contacts.append(["id": Int(ptrId), "phase": "cancel", "x": nx, "y": ny])
+                }
+            }
+        }
+        activeTouches.removeAll()
+        if !contacts.isEmpty {
+            client?.sendJSON(["type": "touch", "contacts": contacts])
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let totalCount = event?.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? touches.count
+
+        // 3-finger tap anywhere -> cleanly toggle HUD!
+        if totalCount >= 3 {
+            if !threeFingerTriggered {
+                threeFingerTriggered = true
+                cancelAllActiveContacts(event: event)
+                onToggleHud?()
+            }
+            return
+        }
+
+        if touchMode == .trackpad {
+            if let t = touches.first {
+                trackpadLastPt = t.location(in: self)
+                trackpadMoved = false
+            }
+            return
+        }
+
+        var map: [ObjectIdentifier: String] = [:]
+        for t in touches { map[ObjectIdentifier(t)] = "down" }
+        dispatchNativeTouchFrame(event: event, changedPhaseMap: map)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if threeFingerTriggered { return }
+
+        if touchMode == .trackpad {
+            let active = event?.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled } ?? []
+            if active.count == 2, let t = touches.first, let last = trackpadLastPt {
+                let pt = t.location(in: self)
+                let dx = pt.x - last.x
+                let dy = pt.y - last.y
+                trackpadLastPt = pt
+                trackpadMoved = true
+                client?.sendJSON(["type": "scroll", "dx": Double(dx * 4.5), "dy": Double(dy * 5.5)])
+            } else if let t = touches.first, let last = trackpadLastPt {
+                let pt = t.location(in: self)
+                let dx = pt.x - last.x
+                let dy = pt.y - last.y
+                if hypot(dx, dy) > 1.5 {
+                    trackpadLastPt = pt
+                    trackpadMoved = true
+                    client?.sendJSON(["type": "mouse_rel", "dx": Double(dx * 1.8), "dy": Double(dy * 1.8)])
+                }
+            }
+            return
+        }
+
+        var map: [ObjectIdentifier: String] = [:]
+        for t in touches { map[ObjectIdentifier(t)] = "move" }
+        dispatchNativeTouchFrame(event: event, changedPhaseMap: map)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let remaining = event?.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? 0
+        if threeFingerTriggered {
+            if remaining == 0 { threeFingerTriggered = false }
+            return
+        }
+
+        if touchMode == .trackpad {
+            if !trackpadMoved, let t = touches.first {
+                let (nx, ny) = normalizedPoint(t.location(in: self))
+                client?.sendJSON(["type": "mouse", "action": "click", "x": nx, "y": ny, "button": "left"])
+            }
+            if remaining == 0 {
+                trackpadLastPt = nil
+                trackpadMoved = false
+            }
+            return
+        }
+
+        var map: [ObjectIdentifier: String] = [:]
+        for t in touches { map[ObjectIdentifier(t)] = "up" }
+        dispatchNativeTouchFrame(event: event, changedPhaseMap: map)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        threeFingerTriggered = false
+        if touchMode == .trackpad {
+            trackpadLastPt = nil
+            trackpadMoved = false
+            return
+        }
+        var map: [ObjectIdentifier: String] = [:]
+        for t in touches { map[ObjectIdentifier(t)] = "cancel" }
+        dispatchNativeTouchFrame(event: event, changedPhaseMap: map)
+    }
+
+    // MARK: - VideoToolbox Hardware H.264 Decoding
+
     /// Flushes the hardware decoder and forces a clean resync on the next IDR keyframe.
-    /// Crucial when returning from iPadOS background so the screen never stays black!
     func resetDecoder() {
         decodeLock.lock()
         formatDesc = nil
@@ -97,7 +324,6 @@ final class H264LayerView: UIView {
         }
     }
 
-    /// Feeds one complete Annex-B Access Unit into Apple's hardware VideoToolbox pipeline.
     func enqueueAnnexB(isKeyframe: Bool, timestampUs: UInt64, data: Data) {
         decodeLock.lock()
         defer { decodeLock.unlock() }
@@ -143,7 +369,6 @@ final class H264LayerView: UIView {
             needsKeyframe = false
         }
 
-        // Convert Annex-B VCL NALUs into AVCC (4-byte big-endian length prefix)
         var avccData = Data()
         for nal in vclNals {
             var lengthBE = UInt32(nal.count).bigEndian
@@ -198,7 +423,6 @@ final class H264LayerView: UIView {
         )
         guard sbStatus == noErr, let sb = sampleBuffer else { return }
 
-        // Display immediately with ZERO frame-reordering buffer!
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true) {
             let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
             CFDictionarySetValue(
@@ -274,7 +498,7 @@ final class H264LayerView: UIView {
     }
 }
 
-/// SwiftUI wrapper combining `H264LayerView` with Native Multi-Touch & Apple Pencil gestures.
+/// SwiftUI wrapper for `H264LayerView`.
 struct NativeDisplayRepresentable: UIViewRepresentable {
     @ObservedObject var client: UsbStreamClient
     var scaleMode: DisplayScaleMode
@@ -283,14 +507,15 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
     var onToggleHud: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(client: client, scaleMode: scaleMode, touchMode: touchMode, onToggleHud: onToggleHud)
+        Coordinator()
     }
 
     func makeUIView(context: Context) -> H264LayerView {
         let view = H264LayerView()
-        view.isMultipleTouchEnabled = true
+        view.client = client
         view.scaleMode = scaleMode
-        context.coordinator.layerView = view
+        view.touchMode = touchMode
+        view.onToggleHud = onToggleHud
         context.coordinator.lastResetToken = resetToken
 
         client.onVideoFrame = { isKey, tsUs, annexB in
@@ -299,186 +524,21 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
         client.onConnectionReset = {
             view.resetDecoder()
         }
-
-        // 1-finger Tap -> Instant Left Click (NEVER drags!)
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-
-        // 2-finger Tap -> Right Click
-        let twoTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTwoFingerTap(_:)))
-        twoTap.numberOfTouchesRequired = 2
-
-        // 3-finger Tap -> Show/Hide HUD controls
-        let threeTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleThreeFingerTap(_:)))
-        threeTap.numberOfTouchesRequired = 3
-
-        // 1-finger Long Press -> Right Click
-        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.45
-        longPress.allowableMovement = 14
-
-        // 1-finger Pan:
-        //   .touch    -> Smooth Scroll (ZERO accidental drag-select!)
-        //   .drag     -> Click-and-Drag (move windows / highlight text)
-        //   .trackpad -> Relative cursor move
-        let pan1 = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleOneFingerPan(_:)))
-        pan1.minimumNumberOfTouches = 1
-        pan1.maximumNumberOfTouches = 1
-
-        // 2-finger Pan -> Smooth Scroll in all modes
-        let pan2 = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTwoFingerPan(_:)))
-        pan2.minimumNumberOfTouches = 2
-        pan2.maximumNumberOfTouches = 2
-
-        view.addGestureRecognizer(tap)
-        view.addGestureRecognizer(twoTap)
-        view.addGestureRecognizer(threeTap)
-        view.addGestureRecognizer(longPress)
-        view.addGestureRecognizer(pan1)
-        view.addGestureRecognizer(pan2)
-
         return view
     }
 
     func updateUIView(_ uiView: H264LayerView, context: Context) {
+        uiView.client = client
         uiView.scaleMode = scaleMode
-        context.coordinator.scaleMode = scaleMode
-        context.coordinator.touchMode = touchMode
-        context.coordinator.onToggleHud = onToggleHud
+        uiView.touchMode = touchMode
+        uiView.onToggleHud = onToggleHud
         if context.coordinator.lastResetToken != resetToken {
             context.coordinator.lastResetToken = resetToken
             uiView.resetDecoder()
         }
     }
 
-    final class Coordinator: NSObject {
-        let client: UsbStreamClient
-        var scaleMode: DisplayScaleMode
-        var touchMode: TouchControlMode
-        var onToggleHud: () -> Void
+    final class Coordinator {
         var lastResetToken: Int = 0
-        weak var layerView: H264LayerView?
-
-        init(client: UsbStreamClient, scaleMode: DisplayScaleMode, touchMode: TouchControlMode, onToggleHud: @escaping () -> Void) {
-            self.client = client
-            self.scaleMode = scaleMode
-            self.touchMode = touchMode
-            self.onToggleHud = onToggleHud
-        }
-
-        private func normalizedPoint(_ pt: CGPoint) -> (Double, Double) {
-            guard let view = layerView else { return (0.5, 0.5) }
-            let bounds = view.bounds
-            guard bounds.width > 0 && bounds.height > 0 else { return (0.5, 0.5) }
-
-            if scaleMode == .fill {
-                return (
-                    min(1, max(0, Double(pt.x / bounds.width))),
-                    min(1, max(0, Double(pt.y / bounds.height)))
-                )
-            }
-
-            let videoAspect = view.videoAspect
-            let boxAspect = bounds.width / bounds.height
-            let renderW, renderH, offsetX, offsetY: CGFloat
-
-            if scaleMode == .aspectFill {
-                if boxAspect > videoAspect {
-                    renderW = bounds.width
-                    renderH = renderW / videoAspect
-                    offsetX = 0
-                    offsetY = (bounds.height - renderH) / 2
-                } else {
-                    renderH = bounds.height
-                    renderW = renderH * videoAspect
-                    offsetX = (bounds.width - renderW) / 2
-                    offsetY = 0
-                }
-            } else {
-                if boxAspect > videoAspect {
-                    renderH = bounds.height
-                    renderW = renderH * videoAspect
-                    offsetX = (bounds.width - renderW) / 2
-                    offsetY = 0
-                } else {
-                    renderW = bounds.width
-                    renderH = renderW / videoAspect
-                    offsetX = 0
-                    offsetY = (bounds.height - renderH) / 2
-                }
-            }
-            let nx = min(1, max(0, Double((pt.x - offsetX) / renderW)))
-            let ny = min(1, max(0, Double((pt.y - offsetY) / renderH)))
-            return (nx, ny)
-        }
-
-        @objc func handleThreeFingerTap(_ g: UITapGestureRecognizer) {
-            onToggleHud()
-        }
-
-        @objc func handleTap(_ g: UITapGestureRecognizer) {
-            let (nx, ny) = normalizedPoint(g.location(in: layerView))
-            client.sendJSON(["type": "mouse", "action": "click", "x": nx, "y": ny, "button": "left"])
-        }
-
-        @objc func handleTwoFingerTap(_ g: UITapGestureRecognizer) {
-            let (nx, ny) = normalizedPoint(g.location(in: layerView))
-            client.sendJSON(["type": "mouse", "action": "click", "x": nx, "y": ny, "button": "right"])
-        }
-
-        @objc func handleLongPress(_ g: UILongPressGestureRecognizer) {
-            guard g.state == .began else { return }
-            let (nx, ny) = normalizedPoint(g.location(in: layerView))
-            client.sendJSON(["type": "mouse", "action": "click", "x": nx, "y": ny, "button": "right"])
-        }
-
-        @objc func handleOneFingerPan(_ g: UIPanGestureRecognizer) {
-            let pt = g.location(in: layerView)
-            switch touchMode {
-            case .touch:
-                // 1-finger swipe = smooth natural scroll (never accidentally drags/selects desktop!)
-                let delta = g.translation(in: layerView)
-                g.setTranslation(.zero, in: layerView)
-                if hypot(delta.x, delta.y) > 1.0 {
-                    let (nx, ny) = normalizedPoint(pt)
-                    client.sendJSON([
-                        "type": "scroll",
-                        "dx": Double(delta.x * 4.0),
-                        "dy": Double(delta.y * 5.0),
-                        "x": nx,
-                        "y": ny
-                    ])
-                }
-            case .drag:
-                // Deliberate window drag / text selection mode
-                let (nx, ny) = normalizedPoint(pt)
-                switch g.state {
-                case .began:
-                    client.sendJSON(["type": "mouse", "action": "down", "x": nx, "y": ny, "button": "left"])
-                case .changed:
-                    client.sendJSON(["type": "mouse", "action": "move", "x": nx, "y": ny, "button": "left"])
-                case .ended, .cancelled:
-                    client.sendJSON(["type": "mouse", "action": "up", "x": nx, "y": ny, "button": "left"])
-                default:
-                    break
-                }
-            case .trackpad:
-                let delta = g.translation(in: layerView)
-                g.setTranslation(.zero, in: layerView)
-                client.sendJSON(["type": "mouse_rel", "dx": Double(delta.x * 1.8), "dy": Double(delta.y * 1.8)])
-            }
-        }
-
-        @objc func handleTwoFingerPan(_ g: UIPanGestureRecognizer) {
-            let delta = g.translation(in: layerView)
-            g.setTranslation(.zero, in: layerView)
-            let (nx, ny) = normalizedPoint(g.location(in: layerView))
-            client.sendJSON([
-                "type": "scroll",
-                "dx": Double(delta.x * 4.5),
-                "dy": Double(delta.y * 5.5),
-                "x": nx,
-                "y": ny
-            ])
-        }
     }
 }

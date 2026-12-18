@@ -2,8 +2,19 @@ use crate::monitors::MonitorInfo;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
+pub struct TouchContact {
+    pub id: u32,
+    pub phase: String, // "down" | "move" | "up" | "cancel"
+    pub x: f64,        // normalized 0.0..1.0 within target monitor
+    pub y: f64,        // normalized 0.0..1.0 within target monitor
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum InputEvent {
+    Touch {
+        contacts: Vec<TouchContact>,
+    },
     Mouse {
         action: String, // "move" | "down" | "up" | "click" | "dblclick"
         x: f64,         // normalized 0.0..1.0 within target monitor
@@ -53,9 +64,11 @@ pub fn handle_input(event: InputEvent, monitor: &MonitorInfo) {
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
-    use super::InputEvent;
+    use super::{InputEvent, TouchContact};
     use crate::monitors::MonitorInfo;
     use std::mem::{size_of, zeroed};
+    use std::sync::Once;
+    use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
         KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
@@ -65,10 +78,69 @@ mod windows_impl {
         VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
         VK_UP,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN,
+    use windows_sys::Win32::UI::Input::Pointer::{
+        POINTER_FLAG_CANCELED, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
+        POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_TOUCH_INFO,
+        TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, InitializeTouchInjection, InjectTouchInput, PT_TOUCH,
+        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        TOUCH_FEEDBACK_DEFAULT,
+    };
+
+    static TOUCH_INIT: Once = Once::new();
+
+    fn ensure_touch_initialized() {
+        TOUCH_INIT.call_once(|| unsafe {
+            InitializeTouchInjection(10, TOUCH_FEEDBACK_DEFAULT);
+        });
+    }
+
+    fn inject_native_touch(contacts: &[TouchContact], monitor: &MonitorInfo) {
+        if contacts.is_empty() {
+            return;
+        }
+        ensure_touch_initialized();
+
+        let mut pt_infos: Vec<POINTER_TOUCH_INFO> = Vec::with_capacity(contacts.len());
+        for c in contacts.iter().take(10) {
+            let px = monitor.x
+                + (c.x.clamp(0.0, 1.0) * (monitor.width.saturating_sub(1)) as f64).round() as i32;
+            let py = monitor.y
+                + (c.y.clamp(0.0, 1.0) * (monitor.height.saturating_sub(1)) as f64).round() as i32;
+
+            let flags = match c.phase.as_str() {
+                "down" => POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+                "move" => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+                "up" => POINTER_FLAG_UP,
+                _ => POINTER_FLAG_UP | POINTER_FLAG_CANCELED,
+            };
+
+            let mut info: POINTER_TOUCH_INFO = unsafe { zeroed() };
+            info.pointerInfo = POINTER_INFO {
+                pointerType: PT_TOUCH,
+                pointerId: c.id,
+                pointerFlags: flags,
+                ptPixelLocation: POINT { x: px, y: py },
+                ..unsafe { zeroed() }
+            };
+            info.touchFlags = 0;
+            info.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_PRESSURE;
+            info.rcContact = RECT {
+                left: px - 4,
+                top: py - 4,
+                right: px + 4,
+                bottom: py + 4,
+            };
+            info.pressure = 512;
+            pt_infos.push(info);
+        }
+
+        unsafe {
+            InjectTouchInput(pt_infos.len() as u32, pt_infos.as_ptr());
+        }
+    }
 
     fn map_to_virtual_desktop(nx: f64, ny: f64, monitor: &MonitorInfo) -> (i32, i32) {
         let nx = nx.clamp(0.0, 1.0);
@@ -153,6 +225,9 @@ mod windows_impl {
 
     pub fn handle_input(event: InputEvent, monitor: &MonitorInfo) {
         match event {
+            InputEvent::Touch { contacts } => {
+                inject_native_touch(&contacts, monitor);
+            }
             InputEvent::Mouse {
                 action,
                 x,
@@ -276,6 +351,18 @@ mod linux_impl {
 
     pub fn handle_input(event: InputEvent, monitor: &MonitorInfo) {
         match event {
+            InputEvent::Touch { contacts } => {
+                if let Some(c) = contacts.first() {
+                    let px = (monitor.x + (c.x.clamp(0.0, 1.0) * monitor.width as f64) as i32).to_string();
+                    let py = (monitor.y + (c.y.clamp(0.0, 1.0) * monitor.height as f64) as i32).to_string();
+                    match c.phase.as_str() {
+                        "down" => run_xdotool(&["mousemove", &px, &py, "mousedown", "1"]),
+                        "move" => run_xdotool(&["mousemove", &px, &py]),
+                        "up" | "cancel" => run_xdotool(&["mousemove", &px, &py, "mouseup", "1"]),
+                        _ => {}
+                    }
+                }
+            }
             InputEvent::Mouse {
                 action,
                 x,
