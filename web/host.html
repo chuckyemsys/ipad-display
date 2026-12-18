@@ -177,7 +177,7 @@
       <div class="card">
         <h2>
           <span>1. เชื่อมต่อจาก iPad (สแกน QR หรือพิมพ์ลิงก์ใน Safari)</span>
-          <button class="secondary" onclick="loadInfo()">รีเฟรช IP</button>
+          <button class="secondary" onclick="loadInfo(true)">รีเฟรช IP</button>
         </h2>
         <div class="endpoints" id="endpointsList"></div>
         <div class="tip-box">
@@ -238,12 +238,12 @@
   <script>
     let currentConfig = null;
     let selectedMonitor = 0;
+    let initializedForm = false;
 
-    async function loadInfo() {
+    async function loadInfo(syncForm = false) {
       const res = await fetch('/api/info');
       const data = await res.json();
       currentConfig = data.config;
-      selectedMonitor = data.config.monitor_index;
 
       document.getElementById('clientBadge').textContent = `iPad Connected: ${data.connected_clients}`;
 
@@ -261,57 +261,62 @@
         ${st.last_error ? `<div class="stat-chip" style="border-color:#ef4444;color:#fca5a5;">Error: ${st.last_error}</div>` : ''}
       `;
 
-      // Endpoints + QR codes
-      const epList = document.getElementById('endpointsList');
-      epList.innerHTML = data.endpoints.map(ep => {
-        const badge = ep.kind === 'usb'
-          ? '<span class="badge usb">USB-C DIRECT</span>'
-          : ep.kind === 'ethernet'
-          ? '<span class="badge">ETHERNET</span>'
-          : ep.kind === 'wifi'
-          ? '<span class="badge">WI-FI LAN</span>'
-          : '<span class="badge">NETWORK</span>';
-        return `
-          <div class="ep-item ${ep.kind === 'usb' ? 'usb' : ''}">
-            <div class="qr-box">${ep.qr_svg}</div>
-            <div>
-              ${badge}
-              <div class="ep-url">${ep.url}</div>
-              <div class="ep-meta">${ep.interface_name} (${ep.ip})</div>
+      // Only rebuild QR/endpoints & form controls on initial load or explicit refresh (prevents resetting user selection!)
+      if (!initializedForm || syncForm) {
+        selectedMonitor = data.config.monitor_index;
+        initializedForm = true;
+
+        const epList = document.getElementById('endpointsList');
+        epList.innerHTML = data.endpoints.map(ep => {
+          const badge = ep.kind === 'usb'
+            ? '<span class="badge usb">USB-C DIRECT</span>'
+            : ep.kind === 'ethernet'
+            ? '<span class="badge">ETHERNET</span>'
+            : ep.kind === 'wifi'
+            ? '<span class="badge">WI-FI LAN</span>'
+            : '<span class="badge">NETWORK</span>';
+          return `
+            <div class="ep-item ${ep.kind === 'usb' ? 'usb' : ''}">
+              <div class="qr-box">${ep.qr_svg}</div>
+              <div>
+                ${badge}
+                <div class="ep-url">${ep.url}</div>
+                <div class="ep-meta">${ep.interface_name} (${ep.ip})</div>
+              </div>
             </div>
-          </div>
-        `;
-      }).join('') || '<div style="color:var(--muted)">ไม่พบ Network Interface ภายนอก</div>';
+          `;
+        }).join('') || '<div style="color:var(--muted)">ไม่พบ Network Interface ภายนอก</div>';
 
-      // Monitors
-      renderMonitors(data.monitors);
+        renderMonitors(data.monitors);
 
-      // Encoders
-      const encSel = document.getElementById('cfgEncoder');
-      encSel.innerHTML = `<option value="auto">Auto (${data.encoders[0]?.label || 'Best'})</option>` +
-        data.encoders.map(e => `<option value="${e.name}">${e.label} (${e.name})</option>`).join('');
-      encSel.value = data.config.encoder;
+        const encSel = document.getElementById('cfgEncoder');
+        encSel.innerHTML = `<option value="auto">Auto (${data.encoders[0]?.label || 'Best'})</option>` +
+          data.encoders.map(e => `<option value="${e.name}">${e.label} (${e.name})</option>`).join('');
+        encSel.value = data.config.encoder;
 
-      document.getElementById('cfgFps').value = String(data.config.fps);
-      document.getElementById('cfgBitrate').value = String(data.config.bitrate_mbps);
-      document.getElementById('cfgCapture').value = data.config.capture_mode;
+        document.getElementById('cfgFps').value = String(data.config.fps);
+        document.getElementById('cfgBitrate').value = String(data.config.bitrate_mbps);
+        document.getElementById('cfgCapture').value = data.config.capture_mode;
+      }
     }
 
     function renderMonitors(monitors) {
       const list = document.getElementById('monitorList');
       list.innerHTML = monitors.map(m => `
-        <div class="mon-card ${m.index === selectedMonitor ? 'active' : ''}" onclick="selectMonitor(${m.index})">
+        <div class="mon-card ${m.index === selectedMonitor ? 'active' : ''}" data-idx="${m.index}" onclick="selectMonitor(${m.index})">
           <div class="mon-title">#${m.index} • ${m.name}</div>
           <div class="mon-sub">${m.width}×${m.height} @ ${m.refresh_rate}Hz • (${m.x}, ${m.y})</div>
         </div>
       `).join('');
     }
 
-    function selectMonitor(idx) {
+    async function selectMonitor(idx) {
       selectedMonitor = idx;
-      document.querySelectorAll('.mon-card').forEach((el, i) => {
-        el.classList.toggle('active', i === idx);
+      document.querySelectorAll('.mon-card').forEach(el => {
+        el.classList.toggle('active', Number(el.dataset.idx) === idx);
       });
+      // Switch monitor immediately on click!
+      await applyConfig();
     }
 
     async function refreshMonitors() {
@@ -334,11 +339,11 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      setTimeout(loadInfo, 700);
+      setTimeout(() => loadInfo(false), 600);
     }
 
-    loadInfo();
-    setInterval(loadInfo, 5000);
+    loadInfo(true);
+    setInterval(() => loadInfo(false), 3000);
   </script>
 </body>
 </html>

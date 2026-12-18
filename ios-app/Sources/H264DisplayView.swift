@@ -3,6 +3,32 @@ import UIKit
 import AVFoundation
 import CoreMedia
 
+enum DisplayScaleMode: Int, CaseIterable {
+    case fill = 0       // Stretch to fill entire screen (zero black bars)
+    case aspectFill = 1 // Edge-to-edge without stretching (slight crop)
+    case fit = 2        // Exact original aspect ratio
+
+    var label: String {
+        switch self {
+        case .fill: return "⛶ เต็มจอ"
+        case .aspectFill: return "🖼️ ขยายเต็ม"
+        case .fit: return "📐 สัดส่วนจริง"
+        }
+    }
+
+    var gravity: AVLayerVideoGravity {
+        switch self {
+        case .fill: return .resize
+        case .aspectFill: return .resizeAspectFill
+        case .fit: return .resizeAspect
+        }
+    }
+
+    func next() -> DisplayScaleMode {
+        DisplayScaleMode(rawValue: (rawValue + 1) % DisplayScaleMode.allCases.count) ?? .fill
+    }
+}
+
 /// Hardware-accelerated H.264 Annex-B renderer using Apple's `AVSampleBufferDisplayLayer` (VideoToolbox).
 /// Achieves zero-copy Metal compositing at 60/120Hz with ultra-low latency.
 final class H264LayerView: UIView {
@@ -19,16 +45,16 @@ final class H264LayerView: UIView {
     private var lastPps: Data?
     var videoAspect: CGFloat = 16.0 / 10.0
 
-    var fitMode: Bool = true {
+    var scaleMode: DisplayScaleMode = .fill {
         didSet {
-            displayLayer.videoGravity = fitMode ? .resizeAspect : .resize
+            displayLayer.videoGravity = scaleMode.gravity
         }
     }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        displayLayer.videoGravity = .resizeAspect
+        displayLayer.videoGravity = DisplayScaleMode.fill.gravity
         displayLayer.backgroundColor = UIColor.black.cgColor
     }
 
@@ -204,16 +230,18 @@ final class H264LayerView: UIView {
 /// SwiftUI wrapper combining `H264LayerView` with Native Multi-Touch & Apple Pencil gestures.
 struct NativeDisplayRepresentable: UIViewRepresentable {
     @ObservedObject var client: UsbStreamClient
-    var fitMode: Bool
+    var scaleMode: DisplayScaleMode
     var trackpadMode: Bool
+    var onToggleHud: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(client: client, fitMode: fitMode, trackpadMode: trackpadMode)
+        Coordinator(client: client, scaleMode: scaleMode, trackpadMode: trackpadMode, onToggleHud: onToggleHud)
     }
 
     func makeUIView(context: Context) -> H264LayerView {
         let view = H264LayerView()
         view.isMultipleTouchEnabled = true
+        view.scaleMode = scaleMode
         context.coordinator.layerView = view
 
         client.onVideoFrame = { isKey, tsUs, annexB in
@@ -230,6 +258,10 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
         // 2-finger Tap -> Right Click
         let twoTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTwoFingerTap(_:)))
         twoTap.numberOfTouchesRequired = 2
+
+        // 3-finger Tap -> Show/Hide HUD controls
+        let threeTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleThreeFingerTap(_:)))
+        threeTap.numberOfTouchesRequired = 3
 
         // 1-finger Long Press -> Right Click
         let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
@@ -248,6 +280,7 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
         view.addGestureRecognizer(tap)
         view.addGestureRecognizer(dblTap)
         view.addGestureRecognizer(twoTap)
+        view.addGestureRecognizer(threeTap)
         view.addGestureRecognizer(longPress)
         view.addGestureRecognizer(pan1)
         view.addGestureRecognizer(pan2)
@@ -256,22 +289,24 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: H264LayerView, context: Context) {
-        uiView.fitMode = fitMode
-        context.coordinator.fitMode = fitMode
+        uiView.scaleMode = scaleMode
+        context.coordinator.scaleMode = scaleMode
         context.coordinator.trackpadMode = trackpadMode
+        context.coordinator.onToggleHud = onToggleHud
     }
 
     final class Coordinator: NSObject {
         let client: UsbStreamClient
-        var fitMode: Bool
+        var scaleMode: DisplayScaleMode
         var trackpadMode: Bool
+        var onToggleHud: () -> Void
         weak var layerView: H264LayerView?
-        private var lastPanPoint: CGPoint = .zero
 
-        init(client: UsbStreamClient, fitMode: Bool, trackpadMode: Bool) {
+        init(client: UsbStreamClient, scaleMode: DisplayScaleMode, trackpadMode: Bool, onToggleHud: @escaping () -> Void) {
             self.client = client
-            self.fitMode = fitMode
+            self.scaleMode = scaleMode
             self.trackpadMode = trackpadMode
+            self.onToggleHud = onToggleHud
         }
 
         private func normalizedPoint(_ pt: CGPoint) -> (Double, Double) {
@@ -279,7 +314,7 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
             let bounds = view.bounds
             guard bounds.width > 0 && bounds.height > 0 else { return (0.5, 0.5) }
 
-            if !fitMode {
+            if scaleMode == .fill {
                 return (
                     min(1, max(0, Double(pt.x / bounds.width))),
                     min(1, max(0, Double(pt.y / bounds.height)))
@@ -289,20 +324,40 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
             let videoAspect = view.videoAspect
             let boxAspect = bounds.width / bounds.height
             let renderW, renderH, offsetX, offsetY: CGFloat
-            if boxAspect > videoAspect {
-                renderH = bounds.height
-                renderW = renderH * videoAspect
-                offsetX = (bounds.width - renderW) / 2
-                offsetY = 0
+
+            if scaleMode == .aspectFill {
+                if boxAspect > videoAspect {
+                    renderW = bounds.width
+                    renderH = renderW / videoAspect
+                    offsetX = 0
+                    offsetY = (bounds.height - renderH) / 2
+                } else {
+                    renderH = bounds.height
+                    renderW = renderH * videoAspect
+                    offsetX = (bounds.width - renderW) / 2
+                    offsetY = 0
+                }
             } else {
-                renderW = bounds.width
-                renderH = renderW / videoAspect
-                offsetX = 0
-                offsetY = (bounds.height - renderH) / 2
+                // .fit
+                if boxAspect > videoAspect {
+                    renderH = bounds.height
+                    renderW = renderH * videoAspect
+                    offsetX = (bounds.width - renderW) / 2
+                    offsetY = 0
+                } else {
+                    renderW = bounds.width
+                    renderH = renderW / videoAspect
+                    offsetX = 0
+                    offsetY = (bounds.height - renderH) / 2
+                }
             }
             let nx = min(1, max(0, Double((pt.x - offsetX) / renderW)))
             let ny = min(1, max(0, Double((pt.y - offsetY) / renderH)))
             return (nx, ny)
+        }
+
+        @objc func handleThreeFingerTap(_ g: UITapGestureRecognizer) {
+            onToggleHud()
         }
 
         @objc func handleTap(_ g: UITapGestureRecognizer) {

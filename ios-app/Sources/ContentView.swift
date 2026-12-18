@@ -2,9 +2,9 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var client = UsbStreamClient()
-    @State private var fitMode: Bool = true
+    @State private var scaleMode: DisplayScaleMode = .fill
     @State private var trackpadMode: Bool = false
-    @State private var showHud: Bool = true
+    @State private var showHud: Bool = false
     @State private var showKeyboardSheet: Bool = false
     @State private var keyboardText: String = ""
 
@@ -14,10 +14,15 @@ struct ContentView: View {
 
             NativeDisplayRepresentable(
                 client: client,
-                fitMode: fitMode,
-                trackpadMode: trackpadMode
+                scaleMode: scaleMode,
+                trackpadMode: trackpadMode,
+                onToggleHud: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showHud.toggle()
+                    }
+                }
             )
-            .ignoresSafeArea()
+            .ignoresSafeArea(.all, edges: .all)
 
             // Waiting for USB-C overlay
             if !client.isConnected {
@@ -33,7 +38,7 @@ struct ContentView: View {
                         .foregroundStyle(.gray)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
-                    Text("เสียบสาย USB-C เข้าคอม Windows / Linux ที่รัน ipad-display\nจะเชื่อมต่อภาพ 60fps อัตโนมัติโดยไม่ต้องใช้ Wi-Fi")
+                    Text("เสียบสาย USB-C เข้าคอม Windows / Linux ที่รัน ipad-display\nจะเชื่อมต่อภาพ 60fps อัตโนมัติ • แตะ 3 นิ้วเพื่อเปิด/ซ่อนแถบควบคุม")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -43,7 +48,7 @@ struct ContentView: View {
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
             }
 
-            // Floating HUD Pill
+            // Floating HUD Pill (hidden by default once connected — tap 3 fingers or subtle corner dot to toggle)
             VStack {
                 if showHud {
                     HStack(spacing: 10) {
@@ -52,7 +57,7 @@ struct ContentView: View {
                                 .fill(client.isConnected ? Color.green : Color.orange)
                                 .frame(width: 8, height: 8)
                             Text(client.isConnected
-                                 ? "🔌 \(client.transportLabel) • \(client.fps) FPS • \(client.latencyMs)ms • \(client.videoWidth)×\(client.videoHeight)"
+                                 ? "🔌 \(client.transportLabel) • \(client.fps) FPS • \(client.latencyMs)ms"
                                  : "รอสาย USB-C...")
                                 .font(.caption.bold())
                                 .foregroundStyle(.white)
@@ -69,8 +74,8 @@ struct ContentView: View {
                                 .background(trackpadMode ? Color.white.opacity(0.15) : Color.blue.opacity(0.7), in: Capsule())
                         }
 
-                        Button(action: { fitMode.toggle() }) {
-                            Text(fitMode ? "📐 Fit" : "⛶ Fill")
+                        Button(action: { scaleMode = scaleMode.next() }) {
+                            Text(scaleMode.label)
                                 .font(.caption.bold())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
@@ -85,7 +90,9 @@ struct ContentView: View {
                                 .background(Color.white.opacity(0.15), in: Capsule())
                         }
 
-                        Button(action: { showHud = false }) {
+                        Button(action: {
+                            withAnimation(.easeInOut(duration: 0.2)) { showHud = false }
+                        }) {
                             Image(systemName: "xmark")
                                 .font(.caption.bold())
                                 .padding(7)
@@ -97,18 +104,24 @@ struct ContentView: View {
                     .padding(.vertical, 8)
                     .background(.ultraThinMaterial, in: Capsule())
                     .padding(.top, 12)
-                } else {
+                } else if client.isConnected {
+                    // Ultra-subtle corner handle (barely visible; 3-finger tap anywhere also opens HUD)
                     HStack {
                         Spacer()
-                        Button(action: { showHud = true }) {
-                            Image(systemName: "line.3.horizontal")
-                                .font(.caption.bold())
-                                .foregroundStyle(.white.opacity(0.8))
-                                .padding(10)
-                                .background(.ultraThinMaterial, in: Circle())
+                        Button(action: {
+                            withAnimation(.easeInOut(duration: 0.2)) { showHud = true }
+                        }) {
+                            Circle()
+                                .fill(Color.white.opacity(0.18))
+                                .frame(width: 24, height: 24)
+                                .overlay(
+                                    Image(systemName: "ellipsis")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white.opacity(0.45))
+                                )
                         }
-                        .padding(.top, 10)
-                        .padding(.trailing, 14)
+                        .padding(.top, 8)
+                        .padding(.trailing, 10)
                     }
                 }
                 Spacer()
