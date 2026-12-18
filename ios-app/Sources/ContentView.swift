@@ -46,6 +46,17 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 40)
+                    Button(action: {
+                        resetToken += 1
+                        client.forceRestartListener()
+                    }) {
+                        Label("เชื่อมต่อใหม่ (Reconnect USB)", systemImage: "arrow.clockwise")
+                            .font(.subheadline.bold())
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.cyan)
                 }
                 .padding(32)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))

@@ -25,6 +25,7 @@ final class UsbStreamClient: ObservableObject {
     private var listenerState: NWListener.State = .cancelled
     private var activeConn: NWConnection?
     private var frameCounter: Int = 0
+    private var lastFrameTime: Date = .distantPast
     private var statsTimer: Timer?
 
     func start() {
@@ -57,33 +58,53 @@ final class UsbStreamClient: ObservableObject {
         onConnectionReset?()
         queue.async { [weak self] in
             guard let self = self else { return }
-            if let conn = self.activeConn, conn.state == .ready {
+            let staleConn = Date().timeIntervalSince(self.lastFrameTime) > 3.0
+            if let conn = self.activeConn, conn.state == .ready, !staleConn {
                 self.sendJSON(["type": "request_keyframe"])
                 return
             }
 
-            // Only restart NWListener if it actually failed or was cancelled by iOS;
-            // never cancel an already-ready listener (avoids EADDRINUSE race on launch!).
-            let needsRestart: Bool
-            switch self.listenerState {
-            case .ready, .setup, .waiting:
-                needsRestart = (self.listener == nil)
-            default:
-                needsRestart = true
-            }
-
-            if needsRestart {
+            // If connection went stale while screen was locked, close it so PC reconnects cleanly
+            if staleConn && self.activeConn != nil {
                 self.activeConn?.cancel()
                 self.activeConn = nil
-                self.listener?.cancel()
-                self.listener = nil
                 DispatchQueue.main.async {
                     self.isConnected = false
+                    self.fps = 0
                     self.statusText = "กำลังเชื่อมต่อสาย USB-C ใหม่..."
                 }
-                self.queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                    self?.startListener()
-                }
+            }
+
+            // Restart NWListener if it is not actively .ready (e.g. .waiting/.failed/.cancelled after iPad lock)
+            let isReady: Bool
+            if case .ready = self.listenerState {
+                isReady = (self.listener != nil)
+            } else {
+                isReady = false
+            }
+
+            if !isReady {
+                self.forceRestartListener()
+            }
+        }
+    }
+
+    /// Cleanly tears down and restarts the USB-C listener (also wired to manual Reconnect button).
+    func forceRestartListener() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.activeConn?.cancel()
+            self.activeConn = nil
+            self.listener?.cancel()
+            self.listener = nil
+            self.listenerState = .cancelled
+            DispatchQueue.main.async {
+                self.isConnected = false
+                self.fps = 0
+                self.statusText = "กำลังรีเซ็ตพอร์ต USB-C..."
+            }
+            self.queue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.startListener()
             }
         }
     }
@@ -233,6 +254,7 @@ final class UsbStreamClient: ObservableObject {
             }
             let annexB = payload.subdata(in: 9..<payload.count)
             frameCounter += 1
+            lastFrameTime = Date()
             onVideoFrame?(isKey, tsUs, annexB)
 
         case 0x03:

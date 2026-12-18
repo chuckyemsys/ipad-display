@@ -246,9 +246,19 @@ async fn write_native_frame<W: AsyncWriteExt + Unpin>(
     let mut hdr = BytesMut::with_capacity(5);
     hdr.put_u8(kind);
     hdr.put_u32_le(payload.len() as u32);
-    writer.write_all(&hdr).await?;
-    writer.write_all(payload).await?;
-    Ok(())
+    // Strict 2-second write timeout so a locked/sleeping iPad NEVER hangs the USB-C tunnel half-open!
+    let fut = async {
+        writer.write_all(&hdr).await?;
+        writer.write_all(payload).await?;
+        Ok::<(), std::io::Error>(())
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(2), fut).await {
+        Ok(res) => res,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "USB-C write timed out (iPad locked/backgrounded)",
+        )),
+    }
 }
 
 async fn connect_and_stream_usb(
@@ -316,6 +326,9 @@ async fn connect_and_stream_usb(
 
     // Channel for pong replies from reader -> writer
     let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel::<String>(32);
+    // Track last ping/activity from iPad to detect silent sleep/lock within 6 seconds
+    let last_client_activity = Arc::new(std::sync::atomic::AtomicU64::new(now_ms()));
+    let last_act_in = last_client_activity.clone();
 
     // Spawn touch/keyboard reader task from Native iPad App
     let eng_in = engine.clone();
@@ -334,6 +347,7 @@ async fn connect_and_stream_usb(
             if reader.read_exact(&mut body).await.is_err() {
                 break;
             }
+            last_act_in.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
             if let Ok(text) = std::str::from_utf8(&body) {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(text) {
                     let msg_type = val.get("type").and_then(|v| v.as_str());
@@ -361,9 +375,20 @@ async fn connect_and_stream_usb(
         }
     });
 
-    // Main zero-latency USB-C video frame pump
+    // Main zero-latency USB-C video frame pump + 6-second heartbeat watchdog
+    let mut watchdog = tokio::time::interval(std::time::Duration::from_secs(2));
+    watchdog.tick().await; // skip initial immediate tick
+
     loop {
         tokio::select! {
+            _ = watchdog.tick() => {
+                // iPad sends a ping every 1 second; if silent > 6s (e.g. screen locked), close dead socket so we reconnect immediately on unlock!
+                let elapsed = now_ms().saturating_sub(last_client_activity.load(std::sync::atomic::Ordering::Relaxed));
+                if elapsed > 6000 {
+                    warn!("USB-C iPad heartbeat timed out ({}ms silent); closing stale tunnel to allow instant reconnect", elapsed);
+                    break;
+                }
+            }
             Some(pong_json) = pong_rx.recv() => {
                 if write_native_frame(&mut writer, 0x04, pong_json.as_bytes()).await.is_err() {
                     break;
@@ -394,4 +419,11 @@ async fn connect_and_stream_usb(
 
     read_task.abort();
     Ok(())
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
