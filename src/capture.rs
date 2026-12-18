@@ -154,7 +154,10 @@ impl StreamEngine {
                 "gdigrab" => "gdigrab".to_string(),
                 "ddagrab" => "ddagrab".to_string(),
                 _ => {
-                    if ddagrab_failed_once {
+                    // On multi-GPU / virtual-display Windows setups, DXGI ddagrab output_idx=0
+                    // always captures the Primary adapter output. Use zero-copy ddagrab for the
+                    // Primary monitor, and coordinate-exact gdigrab for Extended / Virtual displays!
+                    if !monitor.is_primary || ddagrab_failed_once {
                         "gdigrab".to_string()
                     } else {
                         "ddagrab".to_string()
@@ -335,18 +338,19 @@ fn build_ffmpeg_args(
     #[cfg(target_os = "windows")]
     {
         if capture_mode == "ddagrab" {
-            // DXGI Desktop Duplication API
+            // DXGI Desktop Duplication API (output_idx=0 is always the Primary output on Adapter 0)
+            let dda_idx = if monitor.is_primary { 0 } else { monitor.index };
             let filter = if encoder == "h264_amf" {
                 // 100% ZERO-COPY GPU pipeline: ddagrab -> vpp_amf (D3D11 NV12) -> h264_amf
                 if out_w != monitor.width || out_h != monitor.height {
                     format!(
                         "ddagrab=output_idx={}:framerate={}:draw_mouse=1,vpp_amf=w={}:h={}:format=nv12",
-                        monitor.index, cfg.fps, out_w, out_h
+                        dda_idx, cfg.fps, out_w, out_h
                     )
                 } else {
                     format!(
                         "ddagrab=output_idx={}:framerate={}:draw_mouse=1,vpp_amf=format=nv12",
-                        monitor.index, cfg.fps
+                        dda_idx, cfg.fps
                     )
                 }
             } else {
@@ -354,12 +358,12 @@ fn build_ffmpeg_args(
                 if out_w != monitor.width || out_h != monitor.height {
                     format!(
                         "ddagrab=output_idx={}:framerate={}:draw_mouse=1,hwdownload,format=bgra,scale={}:{}:flags=fast_bilinear,format={}",
-                        monitor.index, cfg.fps, out_w, out_h, target_fmt
+                        dda_idx, cfg.fps, out_w, out_h, target_fmt
                     )
                 } else {
                     format!(
                         "ddagrab=output_idx={}:framerate={}:draw_mouse=1,hwdownload,format=bgra,format={}",
-                        monitor.index, cfg.fps, target_fmt
+                        dda_idx, cfg.fps, target_fmt
                     )
                 }
             };
@@ -387,10 +391,14 @@ fn build_ffmpeg_args(
                 "-i".into(),
                 "desktop".into(),
             ]);
+            let target_fmt = if encoder == "libx264" { "yuv420p" } else { "nv12" };
             if out_w != monitor.width || out_h != monitor.height {
-                args.extend(["-vf".into(), format!("scale={}:{},format=yuv420p", out_w, out_h)]);
+                args.extend([
+                    "-vf".into(),
+                    format!("scale={}:{}:flags=fast_bilinear,format={}", out_w, out_h, target_fmt),
+                ]);
             } else {
-                args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+                args.extend(["-pix_fmt".into(), target_fmt.into()]);
             }
         }
     }
