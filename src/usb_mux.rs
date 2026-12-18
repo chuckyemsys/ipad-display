@@ -336,10 +336,14 @@ async fn connect_and_stream_usb(
             }
             if let Ok(text) = std::str::from_utf8(&body) {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(text) {
-                    if val.get("type").and_then(|v| v.as_str()) == Some("ping") {
+                    let msg_type = val.get("type").and_then(|v| v.as_str());
+                    if msg_type == Some("ping") {
                         let t = val.get("t").and_then(|v| v.as_u64()).unwrap_or(0);
                         let pong = serde_json::json!({ "type": "pong", "t": t }).to_string();
                         let _ = pong_tx.try_send(pong);
+                        continue;
+                    } else if msg_type == Some("request_keyframe") {
+                        eng_in.trigger_restart();
                         continue;
                     }
                 }

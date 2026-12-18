@@ -29,6 +29,24 @@ enum DisplayScaleMode: Int, CaseIterable {
     }
 }
 
+enum TouchControlMode: Int, CaseIterable {
+    case touch = 0    // 1-finger tap = click, 1-finger swipe = scroll (ZERO accidental drag-select!)
+    case drag = 1     // 1-finger drag = click-and-drag (move windows / select text)
+    case trackpad = 2 // 1-finger move = relative cursor, tap = click, 2-finger = scroll
+
+    var label: String {
+        switch self {
+        case .touch: return "👆 ทัช/เลื่อน"
+        case .drag: return "✋ ลากหน้าต่าง"
+        case .trackpad: return "🖱️ แทร็กแพด"
+        }
+    }
+
+    func next() -> TouchControlMode {
+        TouchControlMode(rawValue: (rawValue + 1) % TouchControlMode.allCases.count) ?? .touch
+    }
+}
+
 /// Hardware-accelerated H.264 Annex-B renderer using Apple's `AVSampleBufferDisplayLayer` (VideoToolbox).
 /// Achieves zero-copy Metal compositing at 60/120Hz with ultra-low latency.
 final class H264LayerView: UIView {
@@ -40,9 +58,11 @@ final class H264LayerView: UIView {
         layer as! AVSampleBufferDisplayLayer
     }
 
+    private let decodeLock = NSLock()
     private var formatDesc: CMVideoFormatDescription?
     private var lastSps: Data?
     private var lastPps: Data?
+    private var needsKeyframe: Bool = true
     var videoAspect: CGFloat = 16.0 / 10.0
 
     var scaleMode: DisplayScaleMode = .fill {
@@ -62,8 +82,30 @@ final class H264LayerView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Flushes the hardware decoder and forces a clean resync on the next IDR keyframe.
+    /// Crucial when returning from iPadOS background so the screen never stays black!
+    func resetDecoder() {
+        decodeLock.lock()
+        formatDesc = nil
+        lastSps = nil
+        lastPps = nil
+        needsKeyframe = true
+        decodeLock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            self?.displayLayer.flushAndRemoveImage()
+        }
+    }
+
     /// Feeds one complete Annex-B Access Unit into Apple's hardware VideoToolbox pipeline.
     func enqueueAnnexB(isKeyframe: Bool, timestampUs: UInt64, data: Data) {
+        decodeLock.lock()
+        defer { decodeLock.unlock() }
+
+        if needsKeyframe && !isKeyframe {
+            return
+        }
+
         let nals = splitAnnexBNALUs(data)
         if nals.isEmpty { return }
 
@@ -97,6 +139,9 @@ final class H264LayerView: UIView {
         }
 
         guard let desc = formatDesc, !vclNals.isEmpty else { return }
+        if isKeyframe {
+            needsKeyframe = false
+        }
 
         // Convert Annex-B VCL NALUs into AVCC (4-byte big-endian length prefix)
         var avccData = Data()
@@ -167,6 +212,8 @@ final class H264LayerView: UIView {
             guard let self = self else { return }
             if self.displayLayer.status == .failed {
                 self.displayLayer.flush()
+                self.resetDecoder()
+                return
             }
             self.displayLayer.enqueue(sb)
         }
@@ -231,11 +278,12 @@ final class H264LayerView: UIView {
 struct NativeDisplayRepresentable: UIViewRepresentable {
     @ObservedObject var client: UsbStreamClient
     var scaleMode: DisplayScaleMode
-    var trackpadMode: Bool
+    var touchMode: TouchControlMode
+    var resetToken: Int
     var onToggleHud: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(client: client, scaleMode: scaleMode, trackpadMode: trackpadMode, onToggleHud: onToggleHud)
+        Coordinator(client: client, scaleMode: scaleMode, touchMode: touchMode, onToggleHud: onToggleHud)
     }
 
     func makeUIView(context: Context) -> H264LayerView {
@@ -243,12 +291,16 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
         view.isMultipleTouchEnabled = true
         view.scaleMode = scaleMode
         context.coordinator.layerView = view
+        context.coordinator.lastResetToken = resetToken
 
         client.onVideoFrame = { isKey, tsUs, annexB in
             view.enqueueAnnexB(isKeyframe: isKey, timestampUs: tsUs, data: annexB)
         }
+        client.onConnectionReset = {
+            view.resetDecoder()
+        }
 
-        // 1-finger Tap -> Instant Left Click (Windows handles rapid 2nd click as double-click natively — zero 300ms delay!)
+        // 1-finger Tap -> Instant Left Click (NEVER drags!)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
 
         // 2-finger Tap -> Right Click
@@ -264,12 +316,15 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
         longPress.minimumPressDuration = 0.45
         longPress.allowableMovement = 14
 
-        // 1-finger Pan -> Deliberate Drag (only starts after 16pt deadzone so normal taps never drag-select!)
+        // 1-finger Pan:
+        //   .touch    -> Smooth Scroll (ZERO accidental drag-select!)
+        //   .drag     -> Click-and-Drag (move windows / highlight text)
+        //   .trackpad -> Relative cursor move
         let pan1 = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleOneFingerPan(_:)))
         pan1.minimumNumberOfTouches = 1
         pan1.maximumNumberOfTouches = 1
 
-        // 2-finger Pan -> Smooth Scroll
+        // 2-finger Pan -> Smooth Scroll in all modes
         let pan2 = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTwoFingerPan(_:)))
         pan2.minimumNumberOfTouches = 2
         pan2.maximumNumberOfTouches = 2
@@ -287,24 +342,26 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: H264LayerView, context: Context) {
         uiView.scaleMode = scaleMode
         context.coordinator.scaleMode = scaleMode
-        context.coordinator.trackpadMode = trackpadMode
+        context.coordinator.touchMode = touchMode
         context.coordinator.onToggleHud = onToggleHud
+        if context.coordinator.lastResetToken != resetToken {
+            context.coordinator.lastResetToken = resetToken
+            uiView.resetDecoder()
+        }
     }
 
     final class Coordinator: NSObject {
         let client: UsbStreamClient
         var scaleMode: DisplayScaleMode
-        var trackpadMode: Bool
+        var touchMode: TouchControlMode
         var onToggleHud: () -> Void
+        var lastResetToken: Int = 0
         weak var layerView: H264LayerView?
-        private var panStartPoint: CGPoint = .zero
-        private var panDragStarted: Bool = false
-        private let dragDeadzonePt: CGFloat = 16.0
 
-        init(client: UsbStreamClient, scaleMode: DisplayScaleMode, trackpadMode: Bool, onToggleHud: @escaping () -> Void) {
+        init(client: UsbStreamClient, scaleMode: DisplayScaleMode, touchMode: TouchControlMode, onToggleHud: @escaping () -> Void) {
             self.client = client
             self.scaleMode = scaleMode
-            self.trackpadMode = trackpadMode
+            self.touchMode = touchMode
             self.onToggleHud = onToggleHud
         }
 
@@ -337,7 +394,6 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
                     offsetY = 0
                 }
             } else {
-                // .fit
                 if boxAspect > videoAspect {
                     renderH = bounds.height
                     renderW = renderH * videoAspect
@@ -377,45 +433,38 @@ struct NativeDisplayRepresentable: UIViewRepresentable {
 
         @objc func handleOneFingerPan(_ g: UIPanGestureRecognizer) {
             let pt = g.location(in: layerView)
-            if trackpadMode {
+            switch touchMode {
+            case .touch:
+                // 1-finger swipe = smooth natural scroll (never accidentally drags/selects desktop!)
                 let delta = g.translation(in: layerView)
                 g.setTranslation(.zero, in: layerView)
-                client.sendJSON(["type": "mouse_rel", "dx": Double(delta.x * 1.8), "dy": Double(delta.y * 1.8)])
-            } else {
+                if hypot(delta.x, delta.y) > 1.0 {
+                    let (nx, ny) = normalizedPoint(pt)
+                    client.sendJSON([
+                        "type": "scroll",
+                        "dx": Double(delta.x * 4.0),
+                        "dy": Double(delta.y * 5.0),
+                        "x": nx,
+                        "y": ny
+                    ])
+                }
+            case .drag:
+                // Deliberate window drag / text selection mode
+                let (nx, ny) = normalizedPoint(pt)
                 switch g.state {
                 case .began:
-                    panStartPoint = pt
-                    panDragStarted = false
+                    client.sendJSON(["type": "mouse", "action": "down", "x": nx, "y": ny, "button": "left"])
                 case .changed:
-                    let dist = hypot(pt.x - panStartPoint.x, pt.y - panStartPoint.y)
-                    if !panDragStarted && dist >= dragDeadzonePt {
-                        panDragStarted = true
-                        let (sx, sy) = normalizedPoint(panStartPoint)
-                        client.sendJSON(["type": "mouse", "action": "down", "x": sx, "y": sy, "button": "left"])
-                    }
-                    if panDragStarted {
-                        let (nx, ny) = normalizedPoint(pt)
-                        client.sendJSON(["type": "mouse", "action": "move", "x": nx, "y": ny, "button": "left"])
-                    }
-                case .ended:
-                    if panDragStarted {
-                        let (nx, ny) = normalizedPoint(pt)
-                        client.sendJSON(["type": "mouse", "action": "up", "x": nx, "y": ny, "button": "left"])
-                    } else {
-                        // Finger moved slightly (<16pt) without intending to drag -> clean single click!
-                        let (sx, sy) = normalizedPoint(panStartPoint)
-                        client.sendJSON(["type": "mouse", "action": "click", "x": sx, "y": sy, "button": "left"])
-                    }
-                    panDragStarted = false
-                case .cancelled:
-                    if panDragStarted {
-                        let (nx, ny) = normalizedPoint(pt)
-                        client.sendJSON(["type": "mouse", "action": "up", "x": nx, "y": ny, "button": "left"])
-                    }
-                    panDragStarted = false
+                    client.sendJSON(["type": "mouse", "action": "move", "x": nx, "y": ny, "button": "left"])
+                case .ended, .cancelled:
+                    client.sendJSON(["type": "mouse", "action": "up", "x": nx, "y": ny, "button": "left"])
                 default:
                     break
                 }
+            case .trackpad:
+                let delta = g.translation(in: layerView)
+                g.setTranslation(.zero, in: layerView)
+                client.sendJSON(["type": "mouse_rel", "dx": Double(delta.x * 1.8), "dy": Double(delta.y * 1.8)])
             }
         }
 

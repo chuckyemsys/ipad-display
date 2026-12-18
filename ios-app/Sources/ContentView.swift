@@ -1,12 +1,14 @@
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var client = UsbStreamClient()
     @State private var scaleMode: DisplayScaleMode = .fill
-    @State private var trackpadMode: Bool = false
+    @State private var touchMode: TouchControlMode = .touch
     @State private var showHud: Bool = false
     @State private var showKeyboardSheet: Bool = false
     @State private var keyboardText: String = ""
+    @State private var resetToken: Int = 0
 
     var body: some View {
         ZStack {
@@ -15,7 +17,8 @@ struct ContentView: View {
             NativeDisplayRepresentable(
                 client: client,
                 scaleMode: scaleMode,
-                trackpadMode: trackpadMode,
+                touchMode: touchMode,
+                resetToken: resetToken,
                 onToggleHud: {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         showHud.toggle()
@@ -38,7 +41,7 @@ struct ContentView: View {
                         .foregroundStyle(.gray)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
-                    Text("เสียบสาย USB-C เข้าคอม Windows / Linux ที่รัน ipad-display\nจะเชื่อมต่อภาพ 60fps อัตโนมัติ • แตะ 3 นิ้วเพื่อเปิด/ซ่อนแถบควบคุม")
+                    Text("เสียบสาย USB-C เข้าคอม Windows / Linux ที่รัน ipad-display\nแตะ 1 นิ้ว = คลิก • ปัด 1 นิ้ว = เลื่อนหน้าจอ • แตะ 3 นิ้ว = เปิด/ซ่อนแถบควบคุม")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -66,12 +69,12 @@ struct ContentView: View {
                         .padding(.vertical, 6)
                         .background(Color.white.opacity(0.1), in: Capsule())
 
-                        Button(action: { trackpadMode.toggle() }) {
-                            Text(trackpadMode ? "🖱️ แทร็กแพด" : "👆 ทัชตรง")
+                        Button(action: { touchMode = touchMode.next() }) {
+                            Text(touchMode.label)
                                 .font(.caption.bold())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(trackpadMode ? Color.white.opacity(0.15) : Color.blue.opacity(0.7), in: Capsule())
+                                .background(touchMode == .drag ? Color.orange.opacity(0.75) : Color.blue.opacity(0.7), in: Capsule())
                         }
 
                         Button(action: { scaleMode = scaleMode.next() }) {
@@ -105,7 +108,7 @@ struct ContentView: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .padding(.top, 12)
                 } else if client.isConnected {
-                    // Ultra-subtle corner handle (barely visible; 3-finger tap anywhere also opens HUD)
+                    // Ultra-subtle corner handle (3-finger tap anywhere also toggles HUD)
                     HStack {
                         Spacer()
                         Button(action: {
@@ -152,6 +155,12 @@ struct ContentView: View {
         }
         .onAppear { client.start() }
         .onDisappear { client.stop() }
+        .onChange(of: scenePhase) { newPhase in
+            if newPhase == .active {
+                resetToken += 1
+                client.handleAppBecameActive()
+            }
+        }
     }
 
     private func sendTypedText(includeEnter: Bool) {

@@ -16,6 +16,8 @@ final class UsbStreamClient: ObservableObject {
 
     /// Callback invoked on a dedicated high-priority queue whenever a complete H.264 Annex-B frame arrives.
     var onVideoFrame: ((_ isKeyframe: Bool, _ timestampUs: UInt64, _ annexB: Data) -> Void)?
+    /// Callback invoked whenever the connection resets or resumes so the decoder flushes cleanly.
+    var onConnectionReset: (() -> Void)?
 
     private let listenPort: NWEndpoint.Port = 8766
     private let queue = DispatchQueue(label: "com.ipaddisplay.usb", qos: .userInteractive)
@@ -46,6 +48,29 @@ final class UsbStreamClient: ObservableObject {
         activeConn = nil
         listener?.cancel()
         listener = nil
+    }
+
+    /// Called whenever the iPad app returns from background (`scenePhase == .active`).
+    /// Resets the hardware decoder, requests an instant keyframe, and restarts the USB listener if iOS suspended it.
+    func handleAppBecameActive() {
+        onConnectionReset?()
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            if let conn = self.activeConn, conn.state == .ready {
+                self.sendJSON(["type": "request_keyframe"])
+            } else {
+                // iPadOS killed the socket/listener while backgrounded -> restart listener cleanly!
+                self.activeConn?.cancel()
+                self.activeConn = nil
+                self.listener?.cancel()
+                self.listener = nil
+                DispatchQueue.main.async {
+                    self.isConnected = false
+                    self.statusText = "กำลังเชื่อมต่อสาย USB-C ใหม่..."
+                }
+                self.startListener()
+            }
+        }
     }
 
     private func startListener() {
@@ -84,6 +109,7 @@ final class UsbStreamClient: ObservableObject {
         // Replace any previous connection cleanly
         activeConn?.cancel()
         activeConn = conn
+        onConnectionReset?()
 
         conn.stateUpdateHandler = { [weak self] state in
             guard let self = self else { return }
