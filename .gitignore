@@ -1,0 +1,7 @@
+/target
+*.log
+.DS_Store
+ios-app/build
+ios-app/*.xcodeproj
+ios-app/Payload
+ios-app/*.ipa

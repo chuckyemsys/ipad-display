@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="iPad Display" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>iPad Display</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
+      color: #f8fafc;
+      touch-action: none;
+    }
+    #stage {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+    #displayCanvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      background: #000;
+    }
+    #displayCanvas.fill {
+      object-fit: fill;
+    }
+
+    /* Connection overlay */
+    #overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: radial-gradient(circle at center, #0f172a 0%, #020617 100%);
+      z-index: 30;
+      transition: opacity 0.25s ease;
+    }
+    #overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .spinner {
+      width: 44px;
+      height: 44px;
+      border: 3px solid rgba(56, 189, 248, 0.2);
+      border-top-color: #38bdf8;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #overlayMsg {
+      font-size: 16px;
+      font-weight: 500;
+      color: #cbd5e1;
+      text-align: center;
+      padding: 0 24px;
+    }
+    #overlaySub {
+      font-size: 13px;
+      color: #64748b;
+      text-align: center;
+      max-width: 420px;
+      padding: 0 24px;
+    }
+
+    /* Floating HUD */
+    #hud {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      z-index: 50;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+      max-width: 96vw;
+      overflow-x: auto;
+    }
+    #hud.minimized {
+      opacity: 0.25;
+      transform: translateX(-50%) translateY(-4px) scale(0.92);
+    }
+    #hud.minimized:hover {
+      opacity: 1;
+    }
+    .stat-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #e2e8f0;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(30, 41, 59, 0.9);
+      white-space: nowrap;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #22c55e;
+      box-shadow: 0 0 8px #22c55e;
+    }
+    .dot.warn { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+    .dot.err { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+    .hud-btn {
+      appearance: none;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(30, 41, 59, 0.85);
+      color: #f8fafc;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .hud-btn:active { transform: scale(0.95); }
+    .hud-btn.active {
+      background: #0284c7;
+      border-color: #38bdf8;
+    }
+
+    /* Hidden HUD restore tab */
+    #hudRestore {
+      position: fixed;
+      top: max(6px, env(safe-area-inset-top));
+      right: 12px;
+      width: 36px;
+      height: 36px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #e2e8f0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      z-index: 55;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    #hudRestore.visible { display: flex; }
+
+    /* Settings Drawer */
+    #settingsPanel {
+      position: fixed;
+      top: 66px;
+      right: 16px;
+      width: 300px;
+      max-width: calc(100vw - 32px);
+      background: rgba(15, 23, 42, 0.94);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 16px;
+      padding: 16px;
+      z-index: 60;
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+    }
+    #settingsPanel.open { display: flex; }
+    #settingsPanel label {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12px;
+      color: #94a3b8;
+    }
+    #settingsPanel select, #settingsPanel input[type="range"] {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: #1e293b;
+      color: #f8fafc;
+      font-size: 13px;
+    }
+    .apply-btn {
+      padding: 10px;
+      border-radius: 10px;
+      border: none;
+      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      color: #fff;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    /* Touch ripple indicator (for right-click / long-press feedback) */
+    .ripple {
+      position: fixed;
+      width: 44px;
+      height: 44px;
+      margin-left: -22px;
+      margin-top: -22px;
+      border-radius: 50%;
+      border: 2px solid #38bdf8;
+      background: rgba(56, 189, 248, 0.22);
+      pointer-events: none;
+      z-index: 45;
+      animation: rippleOut 0.45s ease-out forwards;
+    }
+    @keyframes rippleOut {
+      from { transform: scale(0.5); opacity: 1; }
+      to { transform: scale(1.6); opacity: 0; }
+    }
+
+    /* Hidden input for iPad virtual keyboard */
+    #kbdInput {
+      position: fixed;
+      bottom: -200px;
+      left: 0;
+      opacity: 0;
+      pointer-events: none;
+      font-size: 16px; /* prevents iOS zoom */
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="displayCanvas"></canvas>
+  </div>
+
+  <div id="overlay">
+    <div class="spinner"></div>
+    <div id="overlayMsg">กำลังเชื่อมต่อจอคอมพิวเตอร์...</div>
+    <div id="overlaySub">รองรับ WebCodecs Hardware H.264 60fps • แนะนำกด Share → Add to Home Screen เพื่อใช้งานเต็มจอ</div>
+  </div>
+
+  <div id="hud">
+    <span class="stat-pill"><span id="connDot" class="dot warn"></span><span id="statText">Connecting...</span></span>
+    <button id="btnMode" class="hud-btn active" title="สลับโหมดทัชสกรีน / แทร็กแพด">👆 ทัชตรง</button>
+    <button id="btnKbd" class="hud-btn" title="เปิดคีย์บอร์ด iPad">⌨️ คีย์บอร์ด</button>
+    <button id="btnFit" class="hud-btn" title="ปรับสัดส่วนภาพ">📐 Fit</button>
+    <button id="btnSettings" class="hud-btn" title="ตั้งค่าจอ / FPS">⚙️</button>
+    <button id="btnHideHud" class="hud-btn" title="ซ่อนแถบควบคุม">✕</button>
+  </div>
+
+  <button id="hudRestore" title="แสดงแถบควบคุม">☰</button>
+
+  <div id="settingsPanel">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:14px;">ตั้งค่าการสตรีม</strong>
+      <button id="btnCloseSettings" class="hud-btn" style="padding:3px 9px;">✕</button>
+    </div>
+    <label>
+      เลือกหน้าจอ (Monitor)
+      <select id="selMonitor"></select>
+    </label>
+    <label>
+      เฟรมเรต (FPS)
+      <select id="selFps">
+        <option value="30">30 FPS (ประหยัดแบต)</option>
+        <option value="60" selected>60 FPS (ลื่นมาตรฐาน)</option>
+        <option value="90">90 FPS</option>
+        <option value="120">120 FPS (ProMotion)</option>
+      </select>
+    </label>
+    <label>
+      ความคมชัด Bitrate: <span id="lblBitrate">14</span> Mbps
+      <input id="rngBitrate" type="range" min="4" max="30" step="2" value="14" />
+    </label>
+    <label>
+      ความละเอียดสูงสุด (Max Width)
+      <select id="selMaxW">
+        <option value="0">Native (คมชัดสุดตามจอจริง)</option>
+        <option value="2388">2388 px (iPad Pro 11")</option>
+        <option value="2360">2360 px (iPad Air / Gen 10)</option>
+        <option value="2048">2048 px (iPad 4:3)</option>
+        <option value="1920">1920 px (Full HD)</option>
+      </select>
+    </label>
+    <button id="btnApplySettings" class="apply-btn">บันทึกและรีสตาร์ทภาพ</button>
+  </div>
+
+  <input id="kbdInput" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
+    const canvas = document.getElementById('displayCanvas');
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    const overlay = document.getElementById('overlay');
+    const overlayMsg = document.getElementById('overlayMsg');
+    const overlaySub = document.getElementById('overlaySub');
+    const connDot = document.getElementById('connDot');
+    const statText = document.getElementById('statText');
+    const hud = document.getElementById('hud');
+    const hudRestore = document.getElementById('hudRestore');
+    const kbdInput = document.getElementById('kbdInput');
+
+    let ws = null;
+    let decoder = null;
+    let decoderConfigured = false;
+    let currentCodec = null;
+    let waitingForKey = true;
+    let videoWidth = 1920;
+    let videoHeight = 1080;
+    let frameCount = 0;
+    let currentFps = 0;
+    let latencyMs = 0;
+    let activeEncoder = '';
+    let touchMode = 'direct'; // 'direct' | 'trackpad'
+    let fitMode = 'contain';  // 'contain' | 'fill'
+    let wakeLock = null;
+    let pendingFrame = null;
+
+    // VSync-locked renderer: always draws only the freshest decoded frame at iPad refresh rate
+    function renderLoop() {
+      if (pendingFrame) {
+        const frame = pendingFrame;
+        pendingFrame = null;
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+          canvas.width = frame.displayWidth;
+          canvas.height = frame.displayHeight;
+          videoWidth = frame.displayWidth;
+          videoHeight = frame.displayHeight;
+        }
+        ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        frame.close();
+        frameCount++;
+        if (!overlay.classList.contains('hidden')) {
+          overlay.classList.add('hidden');
+        }
+      }
+      requestAnimationFrame(renderLoop);
+    }
+    requestAnimationFrame(renderLoop);
+
+    // Request Screen Wake Lock so iPad doesn't sleep
+    async function requestWakeLock() {
+      try {
+        if ('wakeLock' in navigator) {
+          wakeLock = await navigator.wakeLock.request('screen');
+        }
+      } catch (_) {}
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') requestWakeLock();
+    });
+    requestWakeLock();
+
+    // Parse avc1.PPCCLL codec string from Annex-B SPS NAL unit
+    function extractAvcCodecFromAnnexB(bytes) {
+      for (let i = 0; i < bytes.length - 7; i++) {
+        let scLen = 0;
+        if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) scLen = 3;
+        else if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1) scLen = 4;
+        if (scLen > 0) {
+          const nalStart = i + scLen;
+          const nalType = bytes[nalStart] & 0x1F;
+          if (nalType === 7 && nalStart + 3 < bytes.length) {
+            const profile = bytes[nalStart + 1].toString(16).padStart(2, '0');
+            const compat = bytes[nalStart + 2].toString(16).padStart(2, '0');
+            const level = bytes[nalStart + 3].toString(16).padStart(2, '0');
+            return `avc1.${profile}${compat}${level}`;
+          }
+          i = nalStart;
+        }
+      }
+      return 'avc1.42e02a'; // Safe Constrained Baseline Level 4.2 fallback
+    }
+
+    function initDecoder(codecStr) {
+      if (!('VideoDecoder' in window)) {
+        overlayMsg.textContent = 'เบราว์เซอร์นี้ไม่รองรับ WebCodecs';
+        overlaySub.textContent = 'กรุณาอัปเดต iPadOS เป็นเวอร์ชัน 16.4 ขึ้นไป และเปิดผ่าน Safari';
+        return false;
+      }
+      if (decoder) {
+        try { decoder.close(); } catch (_) {}
+      }
+      decoder = new VideoDecoder({
+        output: (frame) => {
+          if (pendingFrame) {
+            pendingFrame.close();
+          }
+          pendingFrame = frame;
+        },
+        error: (err) => {
+          console.error('VideoDecoder error:', err);
+          decoderConfigured = false;
+          waitingForKey = true;
+        }
+      });
+
+      decoder.configure({
+        codec: codecStr,
+        hardwareAcceleration: 'prefer-hardware',
+        optimizeForLatency: true
+      });
+      currentCodec = codecStr;
+      decoderConfigured = true;
+      return true;
+    }
+
+    function connect() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${proto}//${location.host}/ws/stream`;
+      overlay.classList.remove('hidden');
+      overlayMsg.textContent = 'กำลังเชื่อมต่อจอคอมพิวเตอร์...';
+      connDot.className = 'dot warn';
+      statText.textContent = 'Connecting...';
+
+      ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        connDot.className = 'dot';
+        waitingForKey = true;
+        decoderConfigured = false;
+        overlayMsg.textContent = 'เชื่อมต่อแล้ว กำลังรอภาพเฟรมแรก...';
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === 'meta') {
+              videoWidth = msg.width || videoWidth;
+              videoHeight = msg.height || videoHeight;
+              activeEncoder = msg.encoder || '';
+            } else if (msg.type === 'pong') {
+              latencyMs = Math.max(1, Math.round((performance.now() - msg.t) / 2));
+            }
+          } catch (_) {}
+          return;
+        }
+
+        const buf = new Uint8Array(ev.data);
+        if (buf.byteLength <= 9) return;
+
+        const pktType = buf[0]; // 1 = keyframe, 2 = delta
+        const isKey = pktType === 1;
+        const dv = new DataView(ev.data);
+        const tsUs = Number(dv.getBigUint64(1, true));
+        const payload = buf.subarray(9);
+
+        if (isKey) {
+          const codecStr = extractAvcCodecFromAnnexB(payload);
+          if (!decoderConfigured || currentCodec !== codecStr) {
+            if (!initDecoder(codecStr)) return;
+          }
+          waitingForKey = false;
+        } else if (waitingForKey || !decoderConfigured) {
+          return;
+        }
+
+        // Only resync on extreme backlog (>30 frames = 500ms+ stall); let iPad HW decoder blitz small Wi-Fi bursts
+        if (!isKey && decoder.decodeQueueSize > 30) {
+          waitingForKey = true;
+          return;
+        }
+
+        try {
+          decoder.decode(new EncodedVideoChunk({
+            type: isKey ? 'key' : 'delta',
+            timestamp: tsUs,
+            data: payload
+          }));
+        } catch (err) {
+          console.warn('Decode chunk error, resyncing:', err);
+          waitingForKey = true;
+          decoderConfigured = false;
+        }
+      };
+
+      ws.onclose = () => {
+        connDot.className = 'dot err';
+        statText.textContent = 'Reconnecting...';
+        overlay.classList.remove('hidden');
+        overlayMsg.textContent = 'หลุดการเชื่อมต่อ กำลังเชื่อมต่อใหม่...';
+        setTimeout(connect, 1500);
+      };
+
+      ws.onerror = () => {
+        try { ws.close(); } catch (_) {}
+      };
+    }
+
+    // Periodic FPS & ping stats
+    setInterval(() => {
+      currentFps = frameCount;
+      frameCount = 0;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'ping', t: Math.round(performance.now()) }));
+        statText.textContent = `${currentFps} FPS • ${latencyMs}ms • ${videoWidth}×${videoHeight}`;
+      }
+    }, 1000);
+
+    function sendMsg(obj) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(obj));
+      }
+    }
+
+    // Compute exact rendered video rectangle inside canvas (accounting for object-fit: contain)
+    function clientToNormalized(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      if (fitMode === 'fill' || !videoWidth || !videoHeight) {
+        return {
+          x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+          y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+        };
+      }
+      const videoAspect = videoWidth / videoHeight;
+      const boxAspect = rect.width / rect.height;
+      let renderW, renderH, offsetX, offsetY;
+      if (boxAspect > videoAspect) {
+        renderH = rect.height;
+        renderW = renderH * videoAspect;
+        offsetX = rect.left + (rect.width - renderW) / 2;
+        offsetY = rect.top;
+      } else {
+        renderW = rect.width;
+        renderH = renderW / videoAspect;
+        offsetX = rect.left;
+        offsetY = rect.top + (rect.height - renderH) / 2;
+      }
+      return {
+        x: Math.max(0, Math.min(1, (clientX - offsetX) / renderW)),
+        y: Math.max(0, Math.min(1, (clientY - offsetY) / renderH)),
+      };
+    }
+
+    function showRipple(x, y) {
+      const el = document.createElement('div');
+      el.className = 'ripple';
+      el.style.left = x + 'px';
+      el.style.top = y + 'px';
+      document.body.appendChild(el);
+      setTimeout(() => el.remove(), 460);
+    }
+
+    // Touch Gesture Engine
+    let activeTouches = new Map();
+    let longPressTimer = null;
+    let isDragging = false;
+    let isTwoFingerScrolling = false;
+    let startPos = null;
+    let lastPos = null;
+    let lastTwoCenter = null;
+    let longPressed = false;
+    let lastTapTime = 0;
+
+    canvas.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      clearTimeout(longPressTimer);
+      for (const t of e.changedTouches) {
+        activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+      }
+
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        startPos = { x: t.clientX, y: t.clientY };
+        lastPos = { x: t.clientX, y: t.clientY };
+        isDragging = false;
+        isTwoFingerScrolling = false;
+        longPressed = false;
+
+        if (touchMode === 'direct') {
+          const norm = clientToNormalized(t.clientX, t.clientY);
+          sendMsg({ type: 'mouse', action: 'move', x: norm.x, y: norm.y });
+          longPressTimer = setTimeout(() => {
+            longPressed = true;
+            showRipple(t.clientX, t.clientY);
+            sendMsg({ type: 'mouse', action: 'click', x: norm.x, y: norm.y, button: 'right' });
+          }, 420);
+        }
+      } else if (e.touches.length === 2) {
+        clearTimeout(longPressTimer);
+        if (isDragging && touchMode === 'direct') {
+          const norm = clientToNormalized(lastPos.x, lastPos.y);
+          sendMsg({ type: 'mouse', action: 'up', x: norm.x, y: norm.y, button: 'left' });
+          isDragging = false;
+        }
+        isTwoFingerScrolling = false;
+        lastTwoCenter = {
+          x: (e.touches[0].clientX + e.touches[1].clientX) / 2,
+          y: (e.touches[0].clientY + e.touches[1].clientY) / 2,
+        };
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      if (e.touches.length === 1 && !longPressed) {
+        const t = e.touches[0];
+        const dx = t.clientX - lastPos.x;
+        const dy = t.clientY - lastPos.y;
+        const totalDist = Math.hypot(t.clientX - startPos.x, t.clientY - startPos.y);
+
+        if (touchMode === 'direct') {
+          if (!isDragging && totalDist > 8) {
+            clearTimeout(longPressTimer);
+            isDragging = true;
+            const startNorm = clientToNormalized(startPos.x, startPos.y);
+            sendMsg({ type: 'mouse', action: 'down', x: startNorm.x, y: startNorm.y, button: 'left' });
+          }
+          if (isDragging) {
+            const norm = clientToNormalized(t.clientX, t.clientY);
+            sendMsg({ type: 'mouse', action: 'move', x: norm.x, y: norm.y });
+          }
+        } else {
+          // Trackpad mode: relative cursor move
+          if (totalDist > 3) {
+            isDragging = true;
+            sendMsg({ type: 'mouse_rel', dx: dx * 1.6, dy: dy * 1.6 });
+          }
+        }
+        lastPos = { x: t.clientX, y: t.clientY };
+      } else if (e.touches.length === 2 && lastTwoCenter) {
+        const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        const dx = cx - lastTwoCenter.x;
+        const dy = cy - lastTwoCenter.y;
+        if (Math.hypot(dx, dy) > 2) {
+          isTwoFingerScrolling = true;
+          const norm = touchMode === 'direct' ? clientToNormalized(cx, cy) : null;
+          sendMsg({
+            type: 'scroll',
+            dx: dx * 4,
+            dy: dy * 5,
+            x: norm ? norm.x : null,
+            y: norm ? norm.y : null,
+          });
+        }
+        lastTwoCenter = { x: cx, y: cy };
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchend', (e) => {
+      e.preventDefault();
+      clearTimeout(longPressTimer);
+
+      // Two-finger tap -> right click
+      if (e.touches.length === 0 && lastTwoCenter && !isTwoFingerScrolling) {
+        const norm = clientToNormalized(lastTwoCenter.x, lastTwoCenter.y);
+        showRipple(lastTwoCenter.x, lastTwoCenter.y);
+        sendMsg({ type: 'mouse', action: 'click', x: norm.x, y: norm.y, button: 'right' });
+        lastTwoCenter = null;
+        return;
+      }
+
+      if (e.touches.length === 0) {
+        if (touchMode === 'direct') {
+          if (isDragging) {
+            const norm = clientToNormalized(lastPos.x, lastPos.y);
+            sendMsg({ type: 'mouse', action: 'up', x: norm.x, y: norm.y, button: 'left' });
+          } else if (!longPressed && startPos && !isTwoFingerScrolling) {
+            const norm = clientToNormalized(startPos.x, startPos.y);
+            const now = Date.now();
+            if (now - lastTapTime < 280) {
+              sendMsg({ type: 'mouse', action: 'dblclick', x: norm.x, y: norm.y, button: 'left' });
+              lastTapTime = 0;
+            } else {
+              sendMsg({ type: 'mouse', action: 'click', x: norm.x, y: norm.y, button: 'left' });
+              lastTapTime = now;
+            }
+          }
+        } else {
+          // Trackpad tap -> left click at current cursor position
+          if (!isDragging && !isTwoFingerScrolling) {
+            sendMsg({ type: 'mouse_rel', dx: 0, dy: 0 });
+            // Click at current cursor via key/click fallback: reuse norm center only in direct
+            const norm = clientToNormalized(startPos.x, startPos.y);
+            sendMsg({ type: 'mouse', action: 'click', x: norm.x, y: norm.y, button: 'left' });
+          }
+        }
+        isDragging = false;
+        isTwoFingerScrolling = false;
+        lastTwoCenter = null;
+      }
+    }, { passive: false });
+
+    // Also support desktop mouse / Apple Pencil / Bluetooth Mouse on iPad
+    let mouseDown = false;
+    canvas.addEventListener('mousedown', (e) => {
+      mouseDown = true;
+      const norm = clientToNormalized(e.clientX, e.clientY);
+      const btn = e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left';
+      sendMsg({ type: 'mouse', action: 'down', x: norm.x, y: norm.y, button: btn });
+    });
+    canvas.addEventListener('mousemove', (e) => {
+      if (!mouseDown && e.buttons === 0) return;
+      const norm = clientToNormalized(e.clientX, e.clientY);
+      sendMsg({ type: 'mouse', action: 'move', x: norm.x, y: norm.y });
+    });
+    canvas.addEventListener('mouseup', (e) => {
+      mouseDown = false;
+      const norm = clientToNormalized(e.clientX, e.clientY);
+      const btn = e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left';
+      sendMsg({ type: 'mouse', action: 'up', x: norm.x, y: norm.y, button: btn });
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const norm = clientToNormalized(e.clientX, e.clientY);
+      sendMsg({ type: 'scroll', dx: -e.deltaX, dy: -e.deltaY, x: norm.x, y: norm.y });
+    }, { passive: false });
+
+    // HUD Controls
+    const btnMode = document.getElementById('btnMode');
+    btnMode.onclick = () => {
+      touchMode = touchMode === 'direct' ? 'trackpad' : 'direct';
+      btnMode.textContent = touchMode === 'direct' ? '👆 ทัชตรง' : '🖱️ แทร็กแพด';
+      btnMode.classList.toggle('active', touchMode === 'direct');
+    };
+
+    const btnFit = document.getElementById('btnFit');
+    btnFit.onclick = () => {
+      fitMode = fitMode === 'contain' ? 'fill' : 'contain';
+      canvas.classList.toggle('fill', fitMode === 'fill');
+      btnFit.textContent = fitMode === 'contain' ? '📐 Fit' : '⛶ Fill';
+    };
+
+    document.getElementById('btnHideHud').onclick = () => {
+      hud.style.display = 'none';
+      hudRestore.classList.add('visible');
+    };
+    hudRestore.onclick = () => {
+      hud.style.display = 'flex';
+      hudRestore.classList.remove('visible');
+    };
+
+    // On-screen Keyboard Support (Thai + English)
+    document.getElementById('btnKbd').onclick = () => {
+      kbdInput.value = '';
+      kbdInput.focus();
+    };
+    kbdInput.addEventListener('input', () => {
+      if (kbdInput.value) {
+        sendMsg({ type: 'text', text: kbdInput.value });
+        kbdInput.value = '';
+      }
+    });
+    kbdInput.addEventListener('keydown', (e) => {
+      if (['Backspace', 'Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault();
+        sendMsg({ type: 'key', key: e.key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey });
+      }
+    });
+
+    // Settings Drawer
+    const settingsPanel = document.getElementById('settingsPanel');
+    const selMonitor = document.getElementById('selMonitor');
+    const selFps = document.getElementById('selFps');
+    const rngBitrate = document.getElementById('rngBitrate');
+    const lblBitrate = document.getElementById('lblBitrate');
+    const selMaxW = document.getElementById('selMaxW');
+    let lastServerConfig = null;
+
+    rngBitrate.oninput = () => { lblBitrate.textContent = rngBitrate.value; };
+
+    async function loadSettings() {
+      try {
+        const res = await fetch('/api/info');
+        const info = await res.json();
+        lastServerConfig = info.config;
+        selMonitor.innerHTML = info.monitors.map(m =>
+          `<option value="${m.index}" ${m.index === info.config.monitor_index ? 'selected' : ''}>${m.name} (${m.width}×${m.height})</option>`
+        ).join('');
+        selFps.value = String(info.config.fps);
+        rngBitrate.value = String(info.config.bitrate_mbps);
+        lblBitrate.textContent = String(info.config.bitrate_mbps);
+        selMaxW.value = String(info.config.max_width || 0);
+      } catch (_) {}
+    }
+
+    document.getElementById('btnSettings').onclick = () => {
+      settingsPanel.classList.toggle('open');
+      if (settingsPanel.classList.contains('open')) loadSettings();
+    };
+    document.getElementById('btnCloseSettings').onclick = () => settingsPanel.classList.remove('open');
+
+    document.getElementById('btnApplySettings').onclick = async () => {
+      const payload = {
+        ...(lastServerConfig || { encoder: 'auto', capture_mode: 'auto' }),
+        monitor_index: Number(selMonitor.value),
+        fps: Number(selFps.value),
+        bitrate_mbps: Number(rngBitrate.value),
+        max_width: Number(selMaxW.value),
+      };
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      settingsPanel.classList.remove('open');
+      waitingForKey = true;
+    };
+
+    connect();
+  </script>
+</body>
+</html>

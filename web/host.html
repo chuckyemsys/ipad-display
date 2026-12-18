@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>iPad Display — Host Control Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .container { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    .badge.green { background: rgba(34, 197, 94, 0.15); color: #4ade80; border-color: rgba(34, 197, 94, 0.35); }
+    .badge.usb { background: rgba(16, 185, 129, 0.2); color: #34d399; border-color: #10b981; }
+    .grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    h2 { margin: 0; font-size: 16px; display: flex; align-items: center; justify-content: space-between; }
+    .endpoints { display: flex; flex-direction: column; gap: 12px; }
+    .ep-item {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 14px;
+      border-radius: 12px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+    }
+    .ep-item.usb { border-color: #10b981; background: rgba(16, 185, 129, 0.08); }
+    .qr-box {
+      width: 112px;
+      height: 112px;
+      background: #fff;
+      border-radius: 10px;
+      padding: 4px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .qr-box svg { width: 100%; height: 100%; }
+    .ep-url { font-size: 17px; font-weight: 700; color: var(--accent); word-break: break-all; }
+    .ep-meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .monitor-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+    .mon-card {
+      padding: 12px;
+      border-radius: 12px;
+      background: #0f172a;
+      border: 2px solid var(--border);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .mon-card.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.08); }
+    .mon-title { font-size: 13px; font-weight: 700; }
+    .mon-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+    select, input[type="number"] {
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+      font-size: 13px;
+    }
+    button.primary {
+      padding: 11px 16px;
+      border-radius: 10px;
+      border: none;
+      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button.secondary {
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #1e293b;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tip-box {
+      padding: 14px;
+      border-radius: 12px;
+      background: rgba(56, 189, 248, 0.07);
+      border: 1px solid rgba(56, 189, 248, 0.2);
+      font-size: 13px;
+      line-height: 1.6;
+      color: #cbd5e1;
+    }
+    code {
+      background: #0f172a;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      color: #7dd3fc;
+    }
+    .status-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .stat-chip {
+      padding: 6px 12px;
+      border-radius: 10px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div style="font-size:28px;">🖥️</div>
+        <div>
+          <h1 style="margin:0;font-size:20px;">iPad Display Host</h1>
+          <div style="font-size:12px;color:var(--muted);">Rust Ultra-Low-Latency 60fps Extended Display (USB-C & LAN)</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;">
+        <span id="clientBadge" class="badge green">iPad Connected: 0</span>
+        <a href="/" target="_blank"><button class="secondary">เปิดหน้า Preview จอ</button></a>
+      </div>
+    </header>
+
+    <div class="status-row" id="statusRow"></div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>
+          <span>1. เชื่อมต่อจาก iPad (สแกน QR หรือพิมพ์ลิงก์ใน Safari)</span>
+          <button class="secondary" onclick="loadInfo()">รีเฟรช IP</button>
+        </h2>
+        <div class="endpoints" id="endpointsList"></div>
+        <div class="tip-box">
+          <strong>เคล็ดลับต่อสาย USB-C ให้ลื่นและนิ่งที่สุด:</strong><br/>
+          • <strong>วิธี A (USB-C ตรง — iPad รุ่น Cellular):</strong> เสียบสาย USB-C เข้าคอม → เปิด <em>Personal Hotspot (USB Only)</em> บน iPad → กด "รีเฟรช IP" จะขึ้นการ์ดสีเขียว <code>[USB-C DIRECT]</code> ทันที<br/>
+          • <strong>วิธี B (iPad รุ่น Wi-Fi Only):</strong> เสียบสาย USB-C เข้าคอมเพื่อชาร์จไฟไปพร้อมกัน + เชื่อม Wi-Fi 5GHz วงเดียวกัน แล้วสแกน QR ด้านบน<br/>
+          • <strong>ใช้งานเต็มจอไร้ขอบบน iPad:</strong> เปิดใน Safari → กดปุ่ม <strong>Share → Add to Home Screen</strong> แล้วเปิดจากไอคอนหน้าจอหลัก
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>2. เลือกหน้าจอ & ตั้งค่าคุณภาพภาพ</span>
+          <button class="secondary" onclick="refreshMonitors()">ตรวจหาจอใหม่</button>
+        </h2>
+
+        <div class="monitor-list" id="monitorList"></div>
+
+        <div class="form-grid">
+          <label>
+            เฟรมเรต (FPS)
+            <select id="cfgFps">
+              <option value="30">30 FPS</option>
+              <option value="60">60 FPS (แนะนำ)</option>
+              <option value="90">90 FPS</option>
+              <option value="120">120 FPS</option>
+            </select>
+          </label>
+          <label>
+            Bitrate (Mbps)
+            <input id="cfgBitrate" type="number" min="4" max="50" value="14" />
+          </label>
+          <label>
+            Hardware Encoder
+            <select id="cfgEncoder"></select>
+          </label>
+          <label>
+            Capture Engine
+            <select id="cfgCapture">
+              <option value="auto">Auto (DXGI / Fallback)</option>
+              <option value="ddagrab">DXGI Desktop Duplication (เร็วสุด)</option>
+              <option value="gdigrab">GDI Grab (เสถียรกับ Virtual Display)</option>
+            </select>
+          </label>
+        </div>
+
+        <button class="primary" onclick="applyConfig()">บันทึกการตั้งค่าและเริ่มสตรีมใหม่</button>
+
+        <div class="tip-box">
+          <strong>อยากได้ "จอแยกจริง" (Extended Display) ไม่ใช่แค่ Mirror?</strong><br/>
+          • <strong>Windows:</strong> รันสคริปต์ <code>scripts\setup-windows-virtual-display.ps1</code> เพื่อติดตั้ง <em>Virtual Display Driver</em> สร้างจอที่ 2 ตามความละเอียดจริงของ iPad (เช่น <code>2360×1640 @ 60Hz</code>) แล้วกดปุ่ม "ตรวจหาจอใหม่" ด้านบน<br/>
+          • <strong>Linux:</strong> รัน <code>./scripts/setup-linux-virtual-display.sh</code> เพื่อสร้าง Virtual Output ด้วย <code>xrandr</code>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentConfig = null;
+    let selectedMonitor = 0;
+
+    async function loadInfo() {
+      const res = await fetch('/api/info');
+      const data = await res.json();
+      currentConfig = data.config;
+      selectedMonitor = data.config.monitor_index;
+
+      document.getElementById('clientBadge').textContent = `iPad Connected: ${data.connected_clients}`;
+
+      // Status chips
+      const st = data.status;
+      const usb = data.usb || {};
+      const usbColor = usb.native_app_connected ? '#4ade80' : usb.device_detected ? '#38bdf8' : '#94a3b8';
+      document.getElementById('statusRow').innerHTML = `
+        <div class="stat-chip" style="border-color:${usbColor};">🔌 USB-C (Native): <strong style="color:${usbColor}">${usb.message || 'Checking...'}</strong></div>
+        <div class="stat-chip">สถานะ: <strong style="color:${st.running ? '#4ade80' : '#f87171'}">${st.running ? 'กำลังสตรีม' : 'หยุดอยู่'}</strong></div>
+        <div class="stat-chip">Encoder: <strong>${st.active_encoder}</strong></div>
+        <div class="stat-chip">Capture: <strong>${st.active_capture}</strong></div>
+        <div class="stat-chip">ความละเอียดส่งออก: <strong>${st.width}×${st.height} @ ${st.fps}fps</strong></div>
+        <div class="stat-chip">Frames Sent: <strong>${st.frames_sent.toLocaleString()}</strong></div>
+        ${st.last_error ? `<div class="stat-chip" style="border-color:#ef4444;color:#fca5a5;">Error: ${st.last_error}</div>` : ''}
+      `;
+
+      // Endpoints + QR codes
+      const epList = document.getElementById('endpointsList');
+      epList.innerHTML = data.endpoints.map(ep => {
+        const badge = ep.kind === 'usb'
+          ? '<span class="badge usb">USB-C DIRECT</span>'
+          : ep.kind === 'ethernet'
+          ? '<span class="badge">ETHERNET</span>'
+          : ep.kind === 'wifi'
+          ? '<span class="badge">WI-FI LAN</span>'
+          : '<span class="badge">NETWORK</span>';
+        return `
+          <div class="ep-item ${ep.kind === 'usb' ? 'usb' : ''}">
+            <div class="qr-box">${ep.qr_svg}</div>
+            <div>
+              ${badge}
+              <div class="ep-url">${ep.url}</div>
+              <div class="ep-meta">${ep.interface_name} (${ep.ip})</div>
+            </div>
+          </div>
+        `;
+      }).join('') || '<div style="color:var(--muted)">ไม่พบ Network Interface ภายนอก</div>';
+
+      // Monitors
+      renderMonitors(data.monitors);
+
+      // Encoders
+      const encSel = document.getElementById('cfgEncoder');
+      encSel.innerHTML = `<option value="auto">Auto (${data.encoders[0]?.label || 'Best'})</option>` +
+        data.encoders.map(e => `<option value="${e.name}">${e.label} (${e.name})</option>`).join('');
+      encSel.value = data.config.encoder;
+
+      document.getElementById('cfgFps').value = String(data.config.fps);
+      document.getElementById('cfgBitrate').value = String(data.config.bitrate_mbps);
+      document.getElementById('cfgCapture').value = data.config.capture_mode;
+    }
+
+    function renderMonitors(monitors) {
+      const list = document.getElementById('monitorList');
+      list.innerHTML = monitors.map(m => `
+        <div class="mon-card ${m.index === selectedMonitor ? 'active' : ''}" onclick="selectMonitor(${m.index})">
+          <div class="mon-title">#${m.index} • ${m.name}</div>
+          <div class="mon-sub">${m.width}×${m.height} @ ${m.refresh_rate}Hz • (${m.x}, ${m.y})</div>
+        </div>
+      `).join('');
+    }
+
+    function selectMonitor(idx) {
+      selectedMonitor = idx;
+      document.querySelectorAll('.mon-card').forEach((el, i) => {
+        el.classList.toggle('active', i === idx);
+      });
+    }
+
+    async function refreshMonitors() {
+      const res = await fetch('/api/monitors/refresh', { method: 'POST' });
+      const monitors = await res.json();
+      renderMonitors(monitors);
+    }
+
+    async function applyConfig() {
+      const payload = {
+        monitor_index: selectedMonitor,
+        fps: Number(document.getElementById('cfgFps').value),
+        bitrate_mbps: Number(document.getElementById('cfgBitrate').value),
+        encoder: document.getElementById('cfgEncoder').value,
+        capture_mode: document.getElementById('cfgCapture').value,
+        max_width: currentConfig?.max_width || 0,
+      };
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      setTimeout(loadInfo, 700);
+    }
+
+    loadInfo();
+    setInterval(loadInfo, 5000);
+  </script>
+</body>
+</html>

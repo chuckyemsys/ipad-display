@@ -1,0 +1,10 @@
+{
+  "name": "iPad Display",
+  "short_name": "iPad Display",
+  "description": "Ultra-low-latency 60fps extended display for iPad",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}

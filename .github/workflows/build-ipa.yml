@@ -1,0 +1,50 @@
+name: Build Native iPadOS IPA (Unsigned for Sideloadly / AltStore)
+
+on:
+  push:
+    paths:
+      - 'ios-app/**'
+      - '.github/workflows/build-ipa.yml'
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: xcodegen generate
+
+      - name: Build unsigned iPadOS .app
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project iPadDisplay.xcodeproj \
+            -scheme iPadDisplay \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned .ipa
+        working-directory: ios-app
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/iPadDisplay.app Payload/
+          zip -r -y iPadDisplay.ipa Payload
+
+      - name: Upload iPadDisplay.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPadDisplay-ipa
+          path: ios-app/iPadDisplay.ipa
+          retention-days: 30
